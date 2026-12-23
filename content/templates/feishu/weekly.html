@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>搜索改版周报 第 12 周</title>
+</head>
+<body>
+<callout emoji="📊" background-color="light-blue" border-color="blue">
+  <p><strong>灰度扩大到 30%，无结果率从 9.2% 降到 6.1%。</strong>同义词库的审核慢于计划，需要一位运营同学支持。（示例内容）</p>
+</callout>
+
+<h1>无结果率连续六周下降</h1>
+<svg width="820" viewBox="0 0 820 300" xmlns="http://www.w3.org/2000/svg" font-family="PingFang SC, Microsoft YaHei, sans-serif">
+  <rect width="820" height="300" fill="var(--paper)"/>
+  <g stroke="var(--line)"><path d="M0 240.500H820M0 160.500H820M0 80.500H820"/></g>
+  <g>
+    <rect x="24" y="40" width="92" height="200" fill="var(--ramp-2)"/><rect x="160" y="54" width="92" height="186" fill="var(--ramp-2)"/>
+    <rect x="296" y="74" width="92" height="166" fill="var(--ramp-3)"/><rect x="432" y="86" width="92" height="154" fill="var(--ramp-3)"/>
+    <rect x="568" y="102" width="92" height="138" fill="var(--ramp-4)"/><rect x="704" y="148" width="92" height="92" fill="var(--ramp-6)"/>
+  </g>
+  <g fill="var(--ink)" font-size="17" font-weight="600" text-anchor="middle"><text x="70" y="28">13.3%</text><text x="206" y="42">12.4%</text><text x="342" y="62">11.1%</text><text x="478" y="74">10.3%</text><text x="614" y="90">9.2%</text><text x="750" y="136">6.1%</text></g>
+  <g fill="var(--ink-2)" font-size="15" text-anchor="middle"><text x="70" y="272">第 7 周</text><text x="206" y="272">第 8 周</text><text x="342" y="272">第 9 周</text><text x="478" y="272">第 10 周</text><text x="614" y="272">第 11 周</text><text x="750" y="272">第 12 周</text></g>
+</svg>
+
+<h1>进展</h1>
+<table type="base">
+  <tr><th>事项</th><th type="select">状态</th><th type="progress">进度</th><th type="date">完成日期</th></tr>
+  <tr><td>灰度从 10% 扩大到 30%</td><td>完成</td><td>100%</td><td>2026-12-16</td></tr>
+  <tr><td>拼音纠错上线</td><td>完成</td><td>100%</td><td>2026-12-17</td></tr>
+  <tr><td>同义词库审核</td><td>延期</td><td>60%</td><td>2026-12-24</td></tr>
+  <tr><td>全量上线的回滚方案</td><td>未开始</td><td>0%</td><td>2026-12-26</td></tr>
+</table>
+
+<h1>需要帮助</h1>
+<p>同义词需要熟悉业务的人判断，已审 1,200 条，还剩 800 条。请运营支持一位同学两天时间，否则全量上线会从 12 月 28 日推迟到明年 1 月 4 日。</p>
+
+<h1>下周计划</h1>
+<ol>
+  <li>完成剩余同义词的审核</li>
+  <li>灰度扩大到 60%，观察耗时和点击率</li>
+  <li>写全量上线的回滚方案</li>
+</ol>
+
+<details><summary>本周数据明细</summary>
+<table type="sheet">
+  <tr><th>指标</th><th>上周</th><th>本周</th><th>变化</th></tr>
+  <tr><td>搜索次数</td><td>182400</td><td>190300</td><td>=C2-B2</td></tr>
+  <tr><td>无结果次数</td><td>16780</td><td>11608</td><td>=C3-B3</td></tr>
+  <tr><td>平均耗时（毫秒）</td><td>240</td><td>215</td><td>=C4-B4</td></tr>
+</table>
+</details>
+</body>
+</html>

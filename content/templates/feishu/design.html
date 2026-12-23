@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>消息推送去重方案</title>
+</head>
+<body>
+<callout emoji="🎯" background-color="light-green" border-color="green">
+  <p>在推送网关增加一层去重，同一条消息 10 分钟内只发一次。预计一周完成，不需要业务方改代码。（示例内容）</p>
+</callout>
+
+<h1>问题</h1>
+<p>上游重试时会重复调用推送接口，用户会收到两条一样的通知。接口没有幂等标识，业务方各自处理，做法不统一。</p>
+
+<h1>方案对比</h1>
+<table>
+  <colgroup><col width="160"><col width="330"><col width="330"></colgroup>
+  <tr><th></th><th>方案一：业务方去重</th><th>方案二：网关去重</th></tr>
+  <tr><th>改动范围</th><td>所有接入方</td><td>只改网关</td></tr>
+  <tr><th>一致性</th><td>各自实现，难以保证</td><td>统一规则</td></tr>
+  <tr><th>新增依赖</th><td>无</td><td>缓存，不可用时放行</td></tr>
+  <tr><th>结论</th><td>不采用</td><td><strong>采用</strong></td></tr>
+</table>
+
+<h1>处理流程</h1>
+<whiteboard type="mermaid">sequenceDiagram
+  participant A as 业务方
+  participant G as 推送网关
+  participant C as 缓存
+  A->>G: 发送消息
+  G->>C: 写入消息摘要
+  alt 第一次出现
+    C-->>G: 成功
+    G->>A: 已发送
+  else 10 分钟内出现过
+    C-->>G: 已存在
+    G->>A: 已去重
+  end</whiteboard>
+<p>摘要由接收人、模板和参数计算得到：</p>
+<pre lang="go"><code>func dedupKey(m Message) string {
+	sum := sha256.Sum256([]byte(m.UserID + m.Template + m.Params))
+	return "push:" + hex.EncodeToString(sum[:16])
+}</code></pre>
+
+<h1>排期</h1>
+<table type="base">
+  <tr><th>阶段</th><th type="date">开始</th><th type="date">完成</th><th type="select">状态</th></tr>
+  <tr><td>网关开发</td><td>2026-12-21</td><td>2026-12-24</td><td>未开始</td></tr>
+  <tr><td>灰度 10%</td><td>2026-12-25</td><td>2026-12-27</td><td>未开始</td></tr>
+  <tr><td>全量</td><td>2026-12-28</td><td>2026-12-28</td><td>未开始</td></tr>
+</table>
+
+<h1>风险</h1>
+<ul>
+  <li><strong>误去重：</strong>内容相同但确实要发两次的消息会被拦下。提供 <code>allow_duplicate</code> 参数，由业务方声明</li>
+  <li><strong>缓存故障：</strong>查询失败时直接发送，宁可重复也不丢消息</li>
+</ul>
+</body>
+</html>

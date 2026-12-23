@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>飞书文档格式示例</title>
+</head>
+<body>
+<p>这篇文档把支持的内容各写了一遍。查看源码可以知道每种格式怎么写，内容均为虚构。</p>
+
+<h1 id="text">文字</h1>
+<p>一段正文可以有<strong>加粗</strong>、<em>斜体</em>、<u>下划线</u>、<del>删除线</del>、<code>行内代码</code>和<a href="https://open.feishu.cn">链接</a>，也可以用<span text-color="red">文字颜色</span>和<span background-color="light-yellow">底色</span>标出重点。</p>
+<p>行内公式 <latex>a^2 + b^2 = c^2</latex>，日期 <time datetime="2026-12-31"></time>，跳转到<a href="#data">数据</a>一节。</p>
+<p align="center">居中的段落</p>
+<p><latex>\int_{0}^{\infty} e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}</latex></p>
+<h2>二级标题</h2>
+<h3>三级标题</h3>
+<blockquote><p>引用适合放原话或摘录。</p></blockquote>
+<hr>
+
+<h1 id="list">列表</h1>
+<ul>
+  <li>无序列表
+    <ul><li>子项写在上一项里面</li><li>可以继续嵌套</li></ul>
+  </li>
+  <li>第二项</li>
+</ul>
+<ol>
+  <li>有序列表</li>
+  <li>自动编号</li>
+</ol>
+<checkbox done="true">已完成的事项</checkbox>
+<checkbox>还没完成的事项</checkbox>
+<details><summary>点击展开折叠内容</summary><p>次要的细节可以收起来，需要时再看。</p></details>
+
+<h1 id="layout">高亮块和分栏</h1>
+<callout emoji="💡" background-color="light-blue" border-color="blue"><p><strong>高亮块</strong>用来放读者必须看到的内容。</p></callout>
+<callout emoji="❗" background-color="light-red" border-color="red"><p>红色表示风险。</p><ul><li>里面可以放列表</li></ul></callout>
+<grid>
+  <column width-ratio="0.5"><h3>左栏</h3><p>两栏适合并排比较。</p></column>
+  <column width-ratio="0.5"><h3>右栏</h3><p>最多可以分五栏。</p></column>
+</grid>
+
+<h1 id="data">表格</h1>
+<p>普通表格，支持合并单元格：</p>
+<table>
+  <colgroup><col width="140"><col width="200"><col width="480"></colgroup>
+  <tr><th>类别</th><th>内容</th><th>说明</th></tr>
+  <tr><td rowspan="2">文字</td><td>正文</td><td>最常用的内容</td></tr>
+  <tr><td>标题</td><td>一共九级，常用前三级</td></tr>
+  <tr><td>数据</td><td>表格</td><td><ul><li>单元格里可以放列表</li><li>也可以放图片</li></ul></td></tr>
+</table>
+<p>电子表格，支持公式：</p>
+<table type="sheet">
+  <tr><th>季度</th><th>收入</th><th>成本</th><th>利润</th></tr>
+  <tr><td>一季度</td><td>1200</td><td>800</td><td>=B2-C2</td></tr>
+  <tr><td>二季度</td><td>1560</td><td>930</td><td>=B3-C3</td></tr>
+  <tr><td>合计</td><td>=SUM(B2:B3)</td><td>=SUM(C2:C3)</td><td>=SUM(D2:D3)</td></tr>
+</table>
+<p>多维表格，每列有自己的类型：</p>
+<table type="base">
+  <tr><th>任务</th><th type="select">状态</th><th type="multi-select">标签</th><th type="date">截止日期</th><th type="progress">进度</th><th type="rating">优先级</th><th type="checkbox">已验收</th></tr>
+  <tr><td>整理需求</td><td>完成</td><td>产品</td><td>2026-12-10</td><td>100%</td><td>3</td><td>是</td></tr>
+  <tr><td>接口联调</td><td>进行中</td><td>前端,后端</td><td>2026-12-24</td><td>60%</td><td>5</td><td>否</td></tr>
+  <tr><td>灰度发布</td><td>未开始</td><td>后端</td><td>2026-12-30</td><td>0%</td><td>4</td><td>否</td></tr>
+</table>
+
+<h1 id="media">代码、图和图片</h1>
+<pre lang="typescript"><code>type Status = 'draft' | 'published'
+
+export function label(status: Status): string {
+  return status === 'draft' ? '草稿' : '已发布'
+}</code></pre>
+<whiteboard type="mermaid">graph LR
+  A[写 HTML] --> B{检查格式}
+  B -->|有问题| A
+  B -->|通过| C[网页预览]
+  C --> D[转成飞书文档]</whiteboard>
+<svg width="640" viewBox="0 0 640 220" xmlns="http://www.w3.org/2000/svg" font-family="PingFang SC, Microsoft YaHei, sans-serif">
+  <rect width="640" height="220" rx="8" fill="var(--fill)"/>
+  <g><rect rx="3" fill="var(--ramp-2)" x="72" y="120" width="88" height="60"/><rect rx="3" fill="var(--ramp-3)" x="208" y="92" width="88" height="88"/><rect rx="3" fill="var(--ramp-4)" x="344" y="70" width="88" height="110"/><rect rx="3" fill="var(--ramp-5)" x="480" y="40" width="88" height="140"/></g>
+  <g fill="var(--ink)" font-size="15" text-anchor="middle"><text x="116" y="110">60</text><text x="252" y="82">88</text><text x="388" y="60">110</text><text x="524" y="30">140</text></g>
+  <g fill="var(--ink-2)" font-size="14" text-anchor="middle"><text x="116" y="204">一季度</text><text x="252" y="204">二季度</text><text x="388" y="204">三季度</text><text x="524" y="204">四季度</text></g>
+</svg>
+<p>上面的柱状图是直接写在文档里的 SVG，转成飞书文档后是图片。</p>
+</body>
+</html>

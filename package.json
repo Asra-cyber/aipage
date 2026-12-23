@@ -1,0 +1,42 @@
+{
+  "name": "aipage-server",
+  "version": "5.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "让 AI 写出和飞书文档一样的 HTML，并用开放接口转成飞书文档",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "dist",
+    "public",
+    "content",
+    ".env.example"
+  ],
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/server.ts",
+    "prestart": "npm run build",
+    "dev": "node --disable-warning=ExperimentalWarning --watch --env-file-if-exists=.env src/server.ts",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/pack-cli.ts",
+    "prepack": "npm run build",
+    "deploy": "sh deploy.sh",
+    "service": "node src/service.ts",
+    "typecheck": "tsc --noEmit",
+    "pretest": "npm run build",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "highlight.js": "^11.13.0",
+    "hono": "^5.0.5",
+    "katex": "^0.19.1",
+    "mermaid": "^12.4.1",
+    "parse5": "^8.1.1",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
+  }
+}

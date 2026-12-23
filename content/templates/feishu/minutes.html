@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>新版首页评审会纪要</title>
+</head>
+<body>
+<p>时间：<time datetime="2026-12-18 14:00"></time>　参会：产品、设计、前端、数据（示例内容）</p>
+<callout emoji="📌" background-color="light-blue" border-color="blue">
+  <p><strong>结论：按方案二开发，12 月 30 日灰度。</strong></p>
+  <p>首屏只保留搜索和最近使用，推荐内容移到第二屏。</p>
+</callout>
+
+<h1>待办</h1>
+<table type="base">
+  <tr><th>事项</th><th>负责人</th><th type="date">截止日期</th><th type="select">状态</th></tr>
+  <tr><td>补充空状态和加载状态的设计稿</td><td>设计</td><td>2026-12-21</td><td>进行中</td></tr>
+  <tr><td>确认最近使用的数据口径</td><td>数据</td><td>2026-12-22</td><td>未开始</td></tr>
+  <tr><td>完成开发并提测</td><td>前端</td><td>2026-12-28</td><td>未开始</td></tr>
+</table>
+
+<h1>为什么选方案二</h1>
+<p>现在的首屏有七个模块，数据显示点击集中在搜索和最近使用，其余模块合计不到一成。方案一保留全部模块、只调整顺序，改动小，但解决不了找东西慢的问题。</p>
+<ul>
+  <li>方案二首屏加载的请求更少，弱网下更快出现内容</li>
+  <li>推荐内容仍然保留，对运营位的影响可以通过灰度观察</li>
+</ul>
+
+<h1>还没有定的事</h1>
+<ol>
+  <li>最近使用要不要跨设备同步。数据给出实现成本后再决定</li>
+  <li>新用户没有使用记录时，首屏放什么。设计先出两版</li>
+</ol>
+</body>
+</html>

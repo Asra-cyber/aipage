@@ -1,0 +1,393 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
+import { dirname, extname, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { parseArgs } from 'node:util'
+import { VERSION } from '../version.ts'
+import { Client, CliError, EXIT } from './client.ts'
+
+const HELP = `aipage ${VERSION}：写出和飞书文档一样的 HTML，并转成飞书文档；也可以自由排版
+
+第一次使用先运行 aipage guide，里面有完整的写作说明。
+
+写作
+  guide [feishu|free]        写作说明。不写参数时，按用户在网页上选择的方式
+  new <文件>                 生成一份可以直接改的文件，--template 指定模板
+  check <文件>               检查格式，列出行号和修改建议
+
+保存与转换
+  push <文件>                保存并得到网页地址，再次提交同一个文件会更新原来的文档
+  publish <文件或 ID>        转成飞书文档
+  export <文件或 ID>         导出可以单独打开的 HTML 文件
+
+管理
+  list                       列出文档
+  get <ID>                   取回 HTML 源码
+  open [ID]                  在浏览器中打开
+  delete <ID> --yes          删除文档，不影响已经转成的飞书文档
+  login / logout / whoami    连接、断开、查看飞书账号
+
+每个命令都支持 --help。文件写 - 表示从标准输入读取。
+
+输出
+  guide、get 直接输出内容。其他命令在终端里显示简要文字，被程序调用时输出 JSON；--json 强制输出 JSON。
+  出错时 stderr 输出 {"error":{"code","message","hint"}}，hint 是建议的下一步。
+
+退出码
+  0 成功   1 其他错误   2 参数有误   3 需要登录或开通权限   4 内容不符合格式
+  5 找不到   6 转成飞书文档失败   7 连接不上服务   8 等待超时（转换仍在后台继续）
+`
+
+const COMMAND_HELP: Record<string, string> = {
+  guide: `aipage guide [feishu|free] [--palette 配色] [--style 风格]
+
+输出写作说明。feishu 是飞书文档格式，free 是自由排版。
+`,
+  new: `aipage new <文件> [--template 名称] [--mode feishu|free] [--palette 配色] [--style 风格] [--force]
+
+从模板生成文件，可用的模板、配色和风格见 aipage guide。--palette 用于飞书文档，--style 用于自由排版。默认用 showcase（飞书文档）或 article（自由排版）。
+  --force    覆盖已有的文件
+`,
+  check: `aipage check <文件>
+
+返回 { ok, title, mode, problems: [{ level, message, hint, lines }], files }。
+error 必须修改，否则内容会丢失或不能转成飞书文档；warning 已经自动处理。有 error 时退出码为 4。
+`,
+  push: `aipage push <文件> [--id ID] [--new]
+
+保存文件，连同引用的本地图片和附件。返回 id、web_url 和 problems。
+同一个文件再次提交会更新原来的文档。
+  --id ID    更新指定的文档
+  --new      不更新，另存一篇
+`,
+  publish: `aipage publish <文件或 ID> [--folder 链接] [--force] [--new] [--no-wait] [--timeout 秒]
+
+转成飞书文档。给出文件时会先保存。已经转换过的会更新同一篇飞书文档，内容没有变化时直接返回。
+  --folder 链接    新建的飞书文档放进这个飞书文件夹，默认放在“我的空间”
+  --force          飞书文档被改过时，仍然覆盖
+  --new            另建一篇飞书文档
+  --no-wait        提交后立即返回
+  --timeout 秒     最长等待时间，默认 300
+
+返回的 cloud.url 是飞书文档链接，cloud.notes 是没能写进去的内容。
+`,
+  export: `aipage export <文件或 ID> [-o 路径] [--force]
+
+导出一个独立的 HTML 文件，图片、样式和脚本都在里面。默认以标题命名，存到当前目录。
+`,
+  list: `aipage list [--query 关键词] [--mode feishu|free]
+`,
+  get: `aipage get <ID> [-o 路径] [--force]
+
+输出 HTML 源码。
+`,
+  open: `aipage open [ID] [--no-browser]
+
+  --no-browser    只返回网址
+`,
+  delete: `aipage delete <ID> --yes
+
+删除文档和它的图片、附件，无法恢复。已经转成的飞书文档不受影响。
+`,
+  login: `aipage login [--url 地址] [--no-wait] [--device-code 代码]
+
+服务在这台电脑上时，在浏览器中登录飞书即可。服务在别处时，在浏览器里核对代码并允许。
+  --url 地址           服务地址，登录后会记住
+  --no-wait            立即返回网址，不等待确认
+  --device-code 代码   确认之后，用它完成登录（仅服务在别处时）
+`,
+  logout: 'aipage logout\n\n断开飞书账号。\n',
+  whoami: 'aipage whoami\n\n显示连接的飞书账号和写作设置。\n',
+}
+
+interface Problem {
+  level: 'error' | 'warning'
+  message: string
+  hint?: string
+  lines: number[]
+}
+interface Doc {
+  id: string
+  title: string
+  mode: 'feishu' | 'free'
+  web_url: string
+  updated_at: string
+  cloud: { state: 'none' | 'publishing' | 'ready' | 'failed'; url?: string; outdated?: boolean; stage?: string; progress?: number; error?: string; notes?: string[] }
+}
+interface Saved extends Doc {
+  ok: boolean
+  problems: Problem[]
+  files: { ref: string; hash: string | null }[]
+}
+interface Me {
+  feishu: { name: string } | null
+  settings: { mode: string; style: string; palette: string }
+}
+
+const { values: flags, positionals } = parse()
+const [command = '', ...args] = positionals
+const asJson = Boolean(flags.json) || !process.stdout.isTTY
+const client = new Client(flags.url)
+
+function parse() {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: {
+        help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, json: { type: 'boolean' }, url: { type: 'string' },
+        template: { type: 'string' }, mode: { type: 'string' }, style: { type: 'string' }, palette: { type: 'string' }, id: { type: 'string' }, new: { type: 'boolean' },
+        force: { type: 'boolean' }, folder: { type: 'string' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
+        output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
+      },
+    })
+  } catch (err) {
+    fail(new CliError('INVALID_ARGUMENT', (err as Error).message.split('. ')[0]!, 'aipage --help'))
+  }
+}
+
+function fail(err: unknown): never {
+  const e = err instanceof CliError ? err : new CliError('INTERNAL', (err as Error).message)
+  if (process.stderr.isTTY) process.stderr.write(`${e.message}\n${e.hint ? `建议：${e.hint}\n` : ''}`)
+  else process.stderr.write(`${JSON.stringify({ error: { code: e.code, message: e.message, hint: e.hint } })}\n`)
+  process.exit(e.exitCode)
+}
+
+/** 结果只走 stdout，进度只走 stderr，方便程序解析 */
+function print(data: unknown, human: string) {
+  process.stdout.write(asJson ? `${JSON.stringify(data, null, 2)}\n` : `${human}\n`)
+}
+
+function oneArg(what: string): string {
+  if (args.length !== 1) throw new CliError('INVALID_ARGUMENT', `需要指定${what}`, `aipage ${command} --help`)
+  return args[0]!
+}
+
+function readInput(path: string): string {
+  if (path !== '-' && !statSync(path, { throwIfNoEntry: false })?.isFile()) throw new CliError('INVALID_ARGUMENT', `找不到文件：${path}`)
+  return readFileSync(path === '-' ? 0 : path, 'utf8')
+}
+
+function writeOutput(path: string, content: string | Uint8Array) {
+  const file = resolve(path)
+  if (existsSync(file) && !flags.force) throw new CliError('INVALID_ARGUMENT', `文件已存在：${file}`, '换一个路径，或加 --force 覆盖')
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, content)
+  return file
+}
+
+const isId = (value: string) => /^[a-z2-9]{12}$/.test(value) && !existsSync(value)
+const docPath = (id: string, rest = '') => `/documents/${encodeURIComponent(id)}${rest}`
+const openBrowser = (url: string) => execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {})
+
+const problemLines = (problems: Problem[]) =>
+  problems.map((p) => `${p.level === 'error' ? '错误' : '提示'}  第 ${p.lines.join('、')} 行：${p.message}${p.hint ? `。${p.hint}` : ''}`)
+
+/** 保存文件，并上传新增或改过的图片和附件 */
+async function push(path: string): Promise<Saved> {
+  const html = readInput(path)
+  const key = path === '-' || flags.new ? '' : createHash('sha256').update(`${hostname()}\n${resolve(path)}`).digest('hex')
+  const saved = await (flags.id ? client.json<Saved>('PUT', docPath(flags.id), { html }) : client.json<Saved>('POST', '/documents', { html, key }))
+  const base = path === '-' ? process.cwd() : dirname(resolve(path))
+  for (const file of saved.files) {
+    // 只读取源码里确实写着的地址，服务端不能借此索要别的文件
+    if (!html.includes(file.ref) && !html.includes(file.ref.replaceAll('&', '&amp;'))) continue
+    const local = [file.ref, safeDecode(file.ref)].map((ref) => resolve(base, ref.replace(/[?#].*$/, ''))).find((p) => statSync(p, { throwIfNoEntry: false })?.isFile())
+    if (!local) {
+      if (!file.hash) saved.problems.push({ level: 'error', message: `找不到文件：${file.ref}`, hint: '检查路径，相对路径以 HTML 文件所在的目录为准', lines: linesOf(html, file.ref) })
+      continue
+    }
+    const data = readFileSync(local)
+    const hash = createHash('sha256').update(data).digest('hex').slice(0, 32)
+    if (hash !== file.hash) await client.json('PUT', docPath(saved.id, `/files?ref=${encodeURIComponent(file.ref)}`), new Uint8Array(data))
+    file.hash = hash
+  }
+  saved.ok = !saved.problems.some((p) => p.level === 'error')
+  return saved
+}
+
+const linesOf = (text: string, needle: string) => text.split('\n').flatMap((line, i) => (line.includes(needle) ? [i + 1] : []))
+
+function safeDecode(value: string) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/** 参数可以是文档 ID，也可以是文件；文件会先保存 */
+async function resolveDoc(ref: string): Promise<string> {
+  if (isId(ref)) return ref
+  const saved = await push(ref)
+  if (!saved.ok) {
+    process.stderr.write(asJson ? '' : `${problemLines(saved.problems).join('\n')}\n`)
+    const first = saved.problems.find((p) => p.level === 'error')!
+    throw new CliError('HAS_PROBLEMS', `第 ${first.lines[0] ?? '?'} 行，${first.message}`, `aipage check ${ref} 查看全部问题`)
+  }
+  return saved.id
+}
+
+const COMMANDS: Record<string, () => Promise<void>> = {
+  async guide() {
+    if (args.length > 1) throw new CliError('INVALID_ARGUMENT', '只能指定一种模式', 'aipage guide --help')
+    const query = new URLSearchParams({ mode: args[0] ?? flags.mode ?? '', style: flags.style ?? '', palette: flags.palette ?? '' })
+    process.stdout.write(await (await client.request('GET', `/guide?${query}`)).text())
+  },
+
+  async new() {
+    const path = oneArg('文件')
+    const mode = flags.mode ?? (flags.style ? 'free' : flags.palette ? 'feishu' : flags.template ? '' : (await client.json<Me>('GET', '/me')).settings.mode)
+    const name = flags.template ?? (mode === 'free' ? 'article' : 'showcase')
+    const query = new URLSearchParams({ mode, style: flags.style ?? '', palette: flags.palette ?? '' })
+    const html = await (await client.request('GET', `/templates/${encodeURIComponent(name)}?${query}`)).text()
+    if (path === '-') return void process.stdout.write(html)
+    const file = writeOutput(path, html)
+    print({ file, template: name }, `已生成 ${file}`)
+  },
+
+  async check() {
+    const path = oneArg('文件')
+    const html = readInput(path)
+    const result = await client.json<{ ok: boolean; title: string; mode: string; problems: Problem[]; files: string[] }>('POST', '/check', { html })
+    const base = path === '-' ? process.cwd() : dirname(resolve(path))
+    for (const ref of result.files) {
+      if ([ref, safeDecode(ref)].some((r) => existsSync(resolve(base, r.replace(/[?#].*$/, ''))))) continue
+      result.problems.push({ level: 'error', message: `找不到文件：${ref}`, hint: '相对路径以 HTML 文件所在的目录为准', lines: linesOf(html, ref) })
+      result.ok = false
+    }
+    print(result, problemLines(result.problems).join('\n') || `没有问题：《${result.title}》`)
+    if (!result.ok) process.exitCode = EXIT.invalid
+  },
+
+  async push() {
+    const { files, ...saved } = await push(oneArg('文件'))
+    print({ ...saved, files: files.map((f) => f.ref) }, [`${saved.id}  ${saved.title}`, saved.web_url, ...problemLines(saved.problems)].join('\n'))
+    if (!saved.ok) process.exitCode = EXIT.invalid
+  },
+
+  async publish() {
+    const ref = oneArg('文件或文档 ID')
+    const timeout = Number(flags.timeout ?? 300)
+    if (!Number.isInteger(timeout) || timeout <= 0) throw new CliError('INVALID_ARGUMENT', '--timeout 需要正整数')
+    const id = await resolveDoc(ref)
+    let doc = await client.json<Doc>('POST', docPath(id, '/publish'), { as_new: Boolean(flags.new), force: Boolean(flags.force), folder: flags.folder })
+    const deadline = Date.now() + timeout * 1000
+    while (doc.cloud.state === 'publishing' && !flags['no-wait']) {
+      if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${doc.cloud.stage} ${doc.cloud.progress}%`)
+      if (Date.now() > deadline) throw new CliError('TIMEOUT', '等待超时，转换仍在后台继续', `稍后再运行 aipage publish ${id}`)
+      await sleep(600)
+      doc = await client.json<Doc>('GET', docPath(id))
+    }
+    if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
+    if (doc.cloud.state === 'failed') throw new CliError('PUBLISH_FAILED', `转换失败：${doc.cloud.error}`, `aipage publish ${id}`)
+    const { title, web_url, cloud } = doc
+    print({ id, title, web_url, cloud }, cloud.state === 'publishing' ? '已提交，正在后台转换' : [`《${title}》`, cloud.url, ...(cloud.notes ?? [])].join('\n'))
+  },
+
+  async export() {
+    const id = await resolveDoc(oneArg('文件或文档 ID'))
+    const { title } = await client.json<Doc>('GET', docPath(id))
+    const path = flags.output ?? `${title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80)}.html`
+    const body = new Uint8Array(await (await client.request('GET', docPath(id, '/export'))).arrayBuffer())
+    if (path === '-') return void process.stdout.write(body)
+    const file = writeOutput(extname(path) ? path : `${path}.html`, body)
+    print({ file, size: body.byteLength }, `已导出 ${file}`)
+  },
+
+  async list() {
+    const query = new URLSearchParams({ query: flags.query ?? args.join(' '), mode: flags.mode ?? '' })
+    const result = await client.json<{ documents: Doc[] }>('GET', `/documents?${query}`)
+    print(result, result.documents.map((d) => `${d.id}  ${d.title}${d.cloud.url ? `\n              ${d.cloud.url}${d.cloud.outdated ? '（有未同步的修改）' : ''}` : ''}`).join('\n') || '没有文档')
+  },
+
+  async get() {
+    const html = await (await client.request('GET', docPath(oneArg('文档 ID'), '/source'))).text()
+    if (!flags.output) return void process.stdout.write(html)
+    const file = writeOutput(flags.output, html)
+    print({ file }, `已保存 ${file}`)
+  },
+
+  async open() {
+    const url = args.length ? (await client.json<Doc>('GET', docPath(oneArg('文档 ID')))).web_url : `${client.url}/`
+    if (!flags['no-browser']) openBrowser(url)
+    print({ url }, flags['no-browser'] ? url : `已在浏览器中打开 ${url}`)
+  },
+
+  async delete() {
+    const path = docPath(oneArg('文档 ID'))
+    if (!flags.yes) {
+      const doc = await client.json<Doc>('GET', path)
+      throw new CliError('INVALID_ARGUMENT', `将删除《${doc.title}》，需要确认`, `aipage delete ${doc.id} --yes`)
+    }
+    const doc = await client.json<{ title: string }>('DELETE', path)
+    print(doc, `已删除《${doc.title}》`)
+  },
+
+  async login() {
+    const health = await client.health()
+    if (health.local) return loginLocal()
+    if (!health.configured) throw new CliError('NOT_CONFIGURED', '服务还没有连接飞书应用', `在浏览器打开 ${client.url}/login 完成配置`)
+    let deviceCode = flags['device-code']
+    if (!deviceCode) {
+      const device = await client.json<{ device_code: string; user_code: string; verification_url: string }>('POST', '/auth/device')
+      const prompt = `请在浏览器中核对代码 ${device.user_code} 并点「允许」：\n${device.verification_url}`
+      if (flags['no-wait']) return print({ ...device, next: `确认后运行 aipage login --device-code ${device.device_code}` }, prompt)
+      process.stderr.write(`${prompt}\n`)
+      if (process.stderr.isTTY) openBrowser(device.verification_url)
+      deviceCode = device.device_code
+    }
+    for (;;) {
+      const { token } = await client.json<{ token?: string }>('POST', '/auth/device/token', { device_code: deviceCode })
+      if (token) {
+        client.saveToken(token)
+        break
+      }
+      if (flags['no-wait']) throw new CliError('AUTH_REQUIRED', '还没有在浏览器中确认登录', `aipage login --device-code ${deviceCode}`)
+      await sleep(2000)
+    }
+    await COMMANDS.whoami!()
+  },
+
+  async logout() {
+    await client.raw('POST', '/logout')
+    client.saveToken(undefined)
+    print({ ok: true }, '已断开')
+  },
+
+  async whoami() {
+    const me = await client.json<Me>('GET', '/me')
+    print({ ...me, url: client.url }, `${me.feishu ? me.feishu.name : '没有连接飞书账号'}（${client.url}）`)
+  },
+}
+
+/** 服务在本机时，命令行和网页共用同一个飞书账号，网页登录后命令行直接可用 */
+async function loginLocal() {
+  const url = `${client.url}/login`
+  const connected = async () => (await client.json<Me>('GET', '/me')).feishu
+  if (!(await connected())) {
+    if (flags['no-wait']) return print({ verification_url: url }, `在浏览器中登录飞书：${url}`)
+    process.stderr.write(`在浏览器中登录飞书：${url}\n`)
+    if (process.stderr.isTTY) openBrowser(url)
+    for (const deadline = Date.now() + 600_000; !(await connected()); ) {
+      if (Date.now() > deadline) throw new CliError('TIMEOUT', '等待登录超时', 'aipage login')
+      await sleep(2000)
+    }
+  }
+  if (flags.url) client.saveToken(undefined)
+  await COMMANDS.whoami!()
+}
+
+if (flags.version) {
+  process.stdout.write(`${VERSION}\n`)
+} else if (flags.help || !command || command === 'help') {
+  const topic = command === 'help' ? (args[0] ?? '') : command
+  process.stdout.write(COMMAND_HELP[topic] ?? HELP)
+} else if (!Object.hasOwn(COMMANDS, command)) {
+  fail(new CliError('INVALID_ARGUMENT', `没有「${command}」这个命令`, 'aipage --help'))
+} else {
+  await COMMANDS[command]!().catch(fail)
+}
+

@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import { loadConfig } from '../src/config.ts'
+import { DEFAULT_SCOPES } from '../src/feishu/app.ts'
+import { FeishuHttp, RateLimiter } from '../src/feishu/http.ts'
+import type { MockOptions } from './mock-feishu.ts'
+import { HOSTED, LOCAL, page, setup } from './helpers.ts'
+
+type T = Awaited<ReturnType<typeof setup>>
+const using = async (run: (t: T) => Promise<void>, options: MockOptions = {}, env: Record<string, string> = {}) => {
+  const t = await setup(options, env)
+  try {
+    await run(t)
+  } finally {
+    t.close()
+  }
+}
+const form = (fields: Record<string, string>) => ({ method: 'POST', body: new URLSearchParams(fields) })
+const FREE = '<title>自由</title><meta name="mode" content="free"><meta name="style" content="grid">'
+
+describe('本机模式', () => {
+  it('不登录就能写作，登录只用于转成飞书文档', () =>
+    using(async (t) => {
+      assert.match(await (await t.request('/')).text(), /登录飞书/)
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<p>内容</p>') })
+      assert.match(await (await t.request(`/d/${doc.id}/`)).text(), /<p>内容<\/p>/)
+      assert.equal((await t.api('GET', '/me')).json.feishu, null)
+      assert.equal((await t.login(`/d/${doc.id}/`)).headers.get('location'), `/d/${doc.id}/`)
+      assert.ok(!t.jar.has('session'))
+      assert.equal((await t.api('GET', '/me')).json.feishu.name, '示例用户')
+      const user = t.store.user('ou_me')!
+      assert.ok(!user.access_token.startsWith('u-') && !user.refresh_token.startsWith('r-'), '令牌加密保存')
+      await t.request('/auth/logout', { method: 'POST' })
+      assert.equal(t.store.user('ou_me'), undefined)
+      assert.equal((await t.request(`/d/${doc.id}/`)).status, 200)
+    }))
+  it('拒绝其他网站发来的写请求，以及指向本机的陌生域名', () =>
+    using(async (t) => {
+      const body = JSON.stringify({ html: page('<p>x</p>') })
+      assert.equal((await t.request('/api/v1/documents', { method: 'POST', body, headers: { origin: 'https://evil.example' } })).status, 403)
+      assert.equal((await t.request('/api/v1/documents', { method: 'POST', body, headers: { origin: 'null' } })).status, 403)
+      assert.equal((await t.request('/api/v1/documents', { headers: { host: 'evil.example:3780' } })).status, 403)
+      assert.equal((await t.app.request(`${t.base}/auth/logout`, { method: 'POST', headers: { host: new URL(t.base).host } })).status, 403)
+      assert.equal(t.store.docs('local').length, 0)
+    }))
+  it('用 127.0.0.1 打开时跳到登记过的地址', () =>
+    using(async (t) => {
+      const res = await t.app.request('http://127.0.0.1:3780/login?next=%2Fai', { headers: { host: '127.0.0.1:3780' } })
+      assert.equal(res.headers.get('location'), `${LOCAL}/login?next=%2Fai`)
+    }, {}, { BASE_URL: LOCAL }))
+})
+
+describe('部署给多人使用', () => {
+  const env = { BASE_URL: HOSTED }
+  it('必须登录，每个人只能看到自己的文档', () =>
+    using(async (t) => {
+      assert.equal((await t.request('/d/abc/')).headers.get('location'), '/login?next=%2Fd%2Fabc%2F')
+      assert.equal((await t.api('GET', '/documents')).status, 401)
+      await t.login()
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<p>我的</p>') })
+      assert.equal(t.store.doc('on_me', doc.id)!.owner, 'on_me')
+      t.store.updateDoc(doc.id, { title: '改名' })
+      t.store.db.prepare(`UPDATE documents SET owner = 'on_else' WHERE id = ?`).run(doc.id)
+      for (const [method, path] of [['GET', ''], ['GET', '/source'], ['GET', '/export'], ['PUT', ''], ['DELETE', ''], ['POST', '/publish']] as const) {
+        assert.equal((await t.api(method, `/documents/${doc.id}${path}`, method === 'GET' ? undefined : { html: page('x') })).status, 404, `${method} ${path}`)
+      }
+      assert.equal((await t.request(`/d/${doc.id}/raw`)).status, 404)
+    }, {}, env))
+  it('退出后会话立即失效；state 不匹配时拒绝登录', () =>
+    using(async (t) => {
+      await t.login()
+      const session = t.jar.get('session')!
+      await t.request('/auth/logout', { method: 'POST' })
+      t.jar.set('session', session)
+      assert.equal((await t.request('/')).status, 302)
+      t.jar.clear()
+      await t.request('/auth/login')
+      assert.equal((await t.request('/auth/callback?code=x&state=forged')).status, 400)
+      assert.ok(!t.jar.has('session'))
+    }, {}, env))
+  it('命令行登录要在浏览器里核对代码，代码只能用一次', () =>
+    using(async (t) => {
+      await t.login()
+      const { json: device } = await t.api('POST', '/auth/device')
+      const claim = () => t.api('POST', '/auth/device/token', { device_code: device.device_code })
+      assert.equal((await claim()).status, 202)
+      const target = new URL(device.verification_url)
+      assert.ok((await (await t.request(target.pathname + target.search)).text()).includes(device.user_code))
+      assert.match(await (await t.request('/auth/device', form({ code: device.user_code }))).text(), /已允许登录/)
+      const { token } = (await claim()).json
+      const me = await t.app.request(`${HOSTED}/api/v1/me`, { headers: { authorization: `Bearer ${token}` } })
+      assert.equal(((await me.json()) as { feishu: { name: string } }).feishu.name, '示例用户')
+      assert.equal((await claim()).status, 401)
+    }, {}, env))
+})
+
+describe('连接飞书应用', () => {
+  it('校验通过后加密保存，重启后仍然有效，之后不能再改', () =>
+    using(async (t) => {
+      const text = await (await t.request('/login')).text()
+      assert.ok(text.includes('name="app_secret"') && text.includes(`${LOCAL}/auth/callback`))
+      const wrong = await t.request('/setup', form({ app_id: 'cli_test', app_secret: 'nope' }))
+      assert.match(await wrong.text(), /没有接受这组 App ID 和 App Secret/)
+      assert.equal((await t.request('/setup', form({ app_id: 'cli_test', app_secret: 'secret' }))).headers.get('location'), '/login')
+      const file = join(t.config.dataDir, 'feishu-app.json')
+      assert.ok(!readFileSync(file, 'utf8').includes('"secret"'))
+      assert.equal(statSync(file).mode & 0o777, 0o600)
+      assert.equal(loadConfig({ DATA_DIR: t.config.dataDir, FEISHU_APP_ID: 'cli_test' }).appSecret, 'secret')
+      await t.request('/setup', form({ app_id: 'cli_other', app_secret: 'x' }))
+      assert.equal(t.config.appId, 'cli_test')
+    }, {}, { BASE_URL: LOCAL, FEISHU_APP_SECRET: '' }))
+  it('能从外部访问的服务不开放网页配置', () =>
+    using(async (t) => {
+      assert.ok(!(await (await t.request('/login')).text()).includes('app_secret'))
+      await t.request('/setup', form({ app_id: 'cli_test', app_secret: 'secret' }))
+      assert.equal(t.config.appSecret, '')
+    }, {}, { BASE_URL: HOSTED, FEISHU_APP_SECRET: '' }))
+  it('只申请已开通的权限，并说明缺少什么；细分权限也认', async () => {
+    const scopes = [...DEFAULT_SCOPES.filter((s) => !/^(docx|board|bitable):/.test(s)), 'docx:document:create', 'docx:document:write_only', 'docx:document:readonly']
+    await using(async (t) => {
+      assert.match(await (await t.request('/login')).text(), /还没有开通这些权限：画板、多维表格。/)
+      const asked = new URL((await t.request('/auth/login')).headers.get('location')!).searchParams.get('scope')!.split(' ')
+      assert.deepEqual(asked.toSorted(), scopes.toSorted())
+    }, { scopes })
+  })
+  it('重定向 URL 没有登记时先给出要添加的地址', () =>
+    using(async (t) => assert.match(await (await t.request('/login')).text(), /先登记回调地址/), { redirectReady: false }))
+  it('令牌过期自动刷新；刷新失败时要求重新登录', () =>
+    using(async (t) => {
+      await t.login()
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<p>x</p>') })
+      assert.equal((await t.publish(doc.id)).json.cloud.state, 'ready')
+      t.mock.revoke()
+      const again = await t.publish(doc.id, { as_new: true })
+      assert.match(again.json.cloud?.error ?? again.error.message, /登录/)
+    }, { expiresIn: 1 }))
+})
+
+describe('文档', () => {
+  it('保存、更新、筛选和删除，删除时清理文件', () =>
+    using(async (t) => {
+      const { json: a } = await t.api('POST', '/documents', { html: page('<p>苹果</p><img src="./x.png">', '<title>甲</title>'), key: 'k1' })
+      assert.deepEqual(a.files, [{ ref: './x.png', hash: null }])
+      await t.api('PUT', `/documents/${a.id}/files?ref=.%2Fx.png`, new Uint8Array([1, 2, 3]))
+      const { json: b } = await t.api('POST', '/documents', { html: page('<p>梨</p><img src="./x.png">', '<title>乙</title>'), key: 'k1' })
+      assert.equal(b.id, a.id, '相同来源更新同一篇')
+      assert.ok(b.files[0].hash)
+      await t.api('POST', '/documents', { html: page('<p>x</p>', FREE) })
+      assert.deepEqual((await t.api('GET', '/documents?query=梨')).json.documents.map((d: any) => d.title), ['乙'])
+      assert.deepEqual((await t.api('GET', '/documents?mode=free')).json.documents.map((d: any) => d.title), ['自由'])
+      const dir = join(t.config.dataDir, 'assets', a.id)
+      assert.equal(readdirSync(dir).length, 1)
+      await t.api('PUT', `/documents/${a.id}`, { html: page('<p>没有图了</p>') })
+      assert.equal(readdirSync(dir).length, 0, '不再引用的文件会清理')
+      await t.api('DELETE', `/documents/${a.id}`)
+      assert.ok(!existsSync(dir))
+    }))
+  it('草稿只影响预览，不影响已保存的内容', () =>
+    using(async (t) => {
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<p>已保存</p>') })
+      const { json } = await t.api('PUT', `/documents/${doc.id}/draft`, { html: page('<p>草稿</p><img src="a.png">') })
+      assert.deepEqual(json.missing, ['a.png'])
+      assert.match(await (await t.request(`/d/${doc.id}/raw?draft=1`)).text(), /草稿/)
+      assert.match(await (await t.request(`/d/${doc.id}/raw`)).text(), /已保存/)
+    }))
+  it('附件以下载方式提供，不能以本站身份执行脚本', () =>
+    using(async (t) => {
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<file src="./x.html"></file>') })
+      const { json } = await t.api('PUT', `/documents/${doc.id}/files?ref=.%2Fx.html`, new TextEncoder().encode('<script>1</script>'))
+      const res = await t.request(`/d/${doc.id}/assets/${json.file}`)
+      assert.equal(res.headers.get('content-disposition'), 'attachment')
+      assert.match(res.headers.get('content-security-policy')!, /sandbox/)
+      assert.equal((await t.api('PUT', `/documents/${doc.id}/files?ref=https://a.com/x`, new Uint8Array([1]))).status, 400)
+      assert.equal((await t.request(`/d/${doc.id}/assets/..%2F..%2Flibrary.db`)).status, 404)
+    }))
+  it('导出的文件不依赖本服务', () =>
+    using(async (t) => {
+      const html = page('<h1>一</h1><h1>二</h1><p><latex>x</latex></p><img src="./x.svg"><whiteboard>graph LR</whiteboard>')
+      const { json: doc } = await t.api('POST', '/documents', { html })
+      await t.api('PUT', `/documents/${doc.id}/files?ref=.%2Fx.svg`, new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'))
+      const { text, headers } = await t.api('GET', `/documents/${doc.id}/export`)
+      assert.match(headers.get('content-disposition')!, /%E6%B5%8B%E8%AF%95\.html/)
+      assert.ok(text.includes('data:image/svg+xml;base64,') && text.includes('data:font/woff2;base64,') && text.includes('mermaid'))
+      const outside = text.replace(/<script>[\s\S]*?<\/script>|<style>[\s\S]*?<\/style>/g, '')
+      assert.ok(!/(?:src|href)="(?!data:|#)/.test(outside), '没有引用外部文件')
+      assert.ok(!/url\((?!data:|"data:)/.test(text.match(/<style>[\s\S]*?<\/style>/)![0]))
+    }))
+})
+
+describe('自由排版', () => {
+  it('放在没有本站身份的沙盒里显示', () =>
+    using(async (t) => {
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<h1>x</h1><script>fetch("/api/v1/documents")</script>', FREE) })
+      const raw = await t.request(`/d/${doc.id}/raw`)
+      const csp = raw.headers.get('content-security-policy')!
+      assert.ok(csp.startsWith('sandbox') && !csp.includes('allow-same-origin'))
+      const shell = await (await t.request(`/d/${doc.id}/`)).text()
+      assert.match(shell, /<iframe class="free-frame"[^>]*sandbox="(?![^"]*allow-same-origin)/)
+      assert.ok(!shell.includes('fetch('))
+    }))
+  it('预设在作者样式之前，本地文件写进网页，源码保持不变', () =>
+    using(async (t) => {
+      const html = page('<div style="background:url(./bg.png)"><img src="./bg.png"></div>', `${FREE}<style>.a{background:url("./bg.png")} h1{color:red}</style>`)
+      const { json: doc } = await t.api('POST', '/documents', { html })
+      await t.api('PUT', `/documents/${doc.id}/files?ref=.%2Fbg.png`, new Uint8Array([1, 2, 3]))
+      const { text } = await t.api('GET', `/documents/${doc.id}/export`)
+      assert.equal(text.match(/data:image\/png;base64,AQID/g)!.length, 3)
+      assert.ok(text.indexOf('--measure') > 0 && text.indexOf('--measure') < text.indexOf('h1{color:red}'))
+      assert.ok(!text.includes('scrollTo'), '预览用的脚本不会写进导出文件')
+      assert.equal((await t.api('GET', `/documents/${doc.id}/source`)).text, html)
+    }))
+  it('检查只指出会影响打开效果的问题', () =>
+    using(async (t) => {
+      const check = async (body: string, head: string) => (await t.api('POST', '/check', { html: page(body, head) })).json
+      assert.deepEqual((await check('<canvas></canvas><script>1</script>', FREE)).problems, [])
+      assert.match((await check('x', '<title>a</title><meta name="mode" content="free"><meta name="style" content="nope">')).problems[0].message, /没有风格「nope」/)
+      assert.match((await check('<script src="https://cdn.example.com/x.js"></script>', FREE)).problems[0].message, /依赖外部资源 cdn\.example\.com/)
+    }))
+})
+
+describe('接口限流', () => {
+  it('同类接口之间保持间隔，遇到限流和服务错误会重试，其他错误直接报告', async () => {
+    const times: number[] = []
+    const replies = [{ code: 99991400 }, { code: 0, data: 1 }, { code: 0, data: 2 }, { code: 1770001, msg: '参数错误' }]
+    const original = globalThis.fetch
+    globalThis.fetch = (async () => {
+      times.push(performance.now())
+      return Response.json(replies.shift())
+    }) as typeof fetch
+    try {
+      const http = new FeishuHttp('https://x', new RateLimiter(0.2), async () => 't')
+      assert.equal(await http.json('GET', '/open-apis/docx/v1/a'), 1)
+      assert.equal(await http.json('GET', '/open-apis/docx/v1/b'), 2)
+      await assert.rejects(http.json('GET', '/open-apis/docx/v1/c'), /参数错误/)
+      assert.equal(times.length, 4)
+      assert.ok(times[2]! - times[1]! >= 65, `间隔 ${times[2]! - times[1]!}`)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+})

@@ -1,0 +1,21 @@
+node_modules/
+dist/
+*.tgz
+
+# 数据、密钥和本机配置，不能提交
+data/
+data-*/
+*.db
+*.db-*
+secret.key
+.env
+.env.*
+!.env.example
+server.env
+.npmrc
+*.log
+
+.DS_Store
+.idea/
+.vscode/
+.claude/

@@ -1,0 +1,245 @@
+import { createHash } from 'node:crypto'
+import { type Config, isLocal } from './config.ts'
+import type { Store, User } from './db.ts'
+import { FeishuApp } from './feishu/app.ts'
+import { AuthExpiredError, FeishuHttp, type RateLimiter } from './feishu/http.ts'
+import { decrypt, digest, encrypt, randomCode, randomToken, safeEqual } from './lib/crypto.ts'
+
+export const SESSION_SECONDS = 14 * 86400
+export const LOGIN_SECONDS = 600
+const CLI_SESSION_SECONDS = 90 * 86400
+/** 同时等待批准的命令行登录上限，防止被无限占用内存 */
+const MAX_PENDING = 100
+const REFRESH_AHEAD = 5 * 60_000
+
+interface TokenResponse {
+  code?: number
+  access_token?: string
+  expires_in?: number
+  refresh_token?: string
+  refresh_token_expires_in?: number
+  error?: string
+  error_description?: string
+}
+
+interface LoginAttempt {
+  state: string
+  verifier: string
+  next: string
+  expires: number
+}
+
+interface Pending {
+  userCode: string
+  openId: string
+  expires: number
+}
+
+/** 当前是谁在用。user 是已连接的飞书账号，转成飞书文档时需要 */
+export interface Viewer {
+  owner: string
+  user?: User
+}
+
+const LOCAL_OWNER = 'local'
+
+const isConnected = (user: User) => Math.max(user.access_expires_at, user.refresh_expires_at) > Date.now()
+
+/** 只允许跳回站内路径，避免登录后被带到外部网站 */
+export const safeNext = (next: string | undefined) => (next && /^\/(?![/\\])/.test(next) ? next : '/')
+
+export class Auth {
+  readonly app: FeishuApp
+  readonly local: boolean
+  private readonly config: Config
+  private readonly store: Store
+  private readonly limiter: RateLimiter
+  private readonly refreshing = new Map<string, Promise<string>>()
+  private readonly devices = new Map<string, Pending>()
+
+  constructor(config: Config, store: Store, limiter: RateLimiter) {
+    this.app = new FeishuApp(config)
+    this.local = isLocal(config)
+    this.config = config
+    this.store = store
+    this.limiter = limiter
+  }
+
+  get redirectUri() {
+    return `${this.config.baseUrl}/auth/callback`
+  }
+
+  /** 返回授权页地址，以及需要存入 Cookie 的登录凭据（加密） */
+  async begin(next: string): Promise<{ url: string; sealed: string }> {
+    const { scopes } = await this.app.status(this.redirectUri)
+    const attempt: LoginAttempt = {
+      state: randomToken(24),
+      verifier: randomToken(48),
+      next: safeNext(next),
+      expires: Date.now() + LOGIN_SECONDS * 1000,
+    }
+    const url = new URL('/open-apis/authen/v1/authorize', this.config.accountsBase)
+    url.search = new URLSearchParams({
+      client_id: this.config.appId,
+      response_type: 'code',
+      redirect_uri: this.redirectUri,
+      scope: scopes.join(' '),
+      state: attempt.state,
+      code_challenge: createHash('sha256').update(attempt.verifier).digest('base64url'),
+      code_challenge_method: 'S256',
+    }).toString()
+    return { url: url.href, sealed: encrypt(JSON.stringify(attempt), this.config.secret) }
+  }
+
+  /** 用授权码换取令牌。本机模式只记住这个账号，其他情况还会建立会话 */
+  async complete(sealed: string | undefined, state: string, code: string): Promise<{ session?: string; next: string }> {
+    const plain = sealed && decrypt(sealed, this.config.secret)
+    const attempt = plain ? (JSON.parse(plain) as LoginAttempt) : null
+    if (!attempt || attempt.expires < Date.now() || !safeEqual(attempt.state, state)) {
+      throw new AuthExpiredError('登录请求已失效，请重新登录')
+    }
+    const token = await this.requestToken({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: this.redirectUri,
+      code_verifier: attempt.verifier,
+    })
+    const http = new FeishuHttp(this.config.openBase, this.limiter, async () => token.access_token!)
+    const info = await http.json<{ open_id: string; union_id?: string; name: string; avatar_thumb?: string }>(
+      'GET',
+      '/open-apis/authen/v1/user_info',
+    )
+    const user = {
+      open_id: info.open_id,
+      union_id: info.union_id || info.open_id,
+      name: info.name,
+      avatar_url: info.avatar_thumb ?? '',
+      ...this.seal(token),
+    }
+    this.store.saveUser(user)
+    if (this.local) {
+      this.store.deleteUsers(user.open_id)
+      return { next: attempt.next }
+    }
+    return { session: this.openSession(info.open_id, SESSION_SECONDS), next: attempt.next }
+  }
+
+  private openSession(openId: string, seconds: number): string {
+    const session = randomToken()
+    this.store.createSession(digest(session, this.config.secret), openId, Date.now() + seconds * 1000)
+    return session
+  }
+
+  /** 以指定用户身份访问飞书接口 */
+  client(openId: string): FeishuHttp {
+    return new FeishuHttp(this.config.openBase, this.limiter, () => this.accessToken(openId))
+  }
+
+  // ── 命令行登录 ──
+
+  /** 命令行申请登录，用户在浏览器里核对代码后批准（与 OAuth 设备授权流程一致） */
+  beginDevice() {
+    prune(this.devices)
+    if (this.devices.size >= MAX_PENDING) throw new Error('等待批准的登录请求过多，请稍后重试')
+    const deviceCode = randomToken()
+    const userCode = randomCode(8)
+    this.devices.set(deviceCode, { userCode, openId: '', expires: Date.now() + LOGIN_SECONDS * 1000 })
+    return {
+      device_code: deviceCode,
+      user_code: userCode,
+      verification_url: `${this.config.baseUrl}/auth/device?code=${userCode}`,
+      expires_in: LOGIN_SECONDS,
+      interval: 2,
+    }
+  }
+
+  hasPendingDevice(userCode: string): boolean {
+    prune(this.devices)
+    return [...this.devices.values()].some((d) => d.userCode === userCode && !d.openId)
+  }
+
+  approveDevice(userCode: string, openId: string): boolean {
+    prune(this.devices)
+    const device = [...this.devices.values()].find((d) => d.userCode === userCode && !d.openId)
+    if (device) device.openId = openId
+    return Boolean(device)
+  }
+
+  /** 返回 null 表示还在等待用户批准 */
+  claimDevice(deviceCode: string): string | null {
+    prune(this.devices)
+    const device = this.devices.get(deviceCode)
+    if (!device) throw new AuthExpiredError('登录请求已过期，请重新运行 aipage login')
+    if (!device.openId) return null
+    this.devices.delete(deviceCode)
+    return this.openSession(device.openId, CLI_SESSION_SECONDS)
+  }
+
+  /** 数据库里只有会话的摘要，泄露后也无法直接登录 */
+  viewer(session: string | undefined): Viewer | undefined {
+    if (this.local) {
+      const user = this.store.onlyUser()
+      return { owner: LOCAL_OWNER, ...(user && isConnected(user) ? { user } : {}) }
+    }
+    const user = session ? this.store.sessionUser(digest(session, this.config.secret)) : undefined
+    return user && { owner: user.union_id, user }
+  }
+
+  logout(session: string | undefined) {
+    if (this.local) this.store.deleteUsers()
+    else if (session) this.store.deleteSession(digest(session, this.config.secret))
+  }
+
+  /** 取可用的访问令牌，临近过期时自动刷新 */
+  async accessToken(openId: string): Promise<string> {
+    const user = this.store.user(openId)
+    if (!user) throw new AuthExpiredError()
+    if (user.access_expires_at - REFRESH_AHEAD > Date.now()) {
+      const token = decrypt(user.access_token, this.config.secret)
+      if (token) return token
+    }
+    // refresh_token 只能使用一次，并发请求必须共用同一次刷新
+    let job = this.refreshing.get(openId)
+    if (!job) {
+      job = this.refresh(user).finally(() => this.refreshing.delete(openId))
+      this.refreshing.set(openId, job)
+    }
+    return job
+  }
+
+  private async refresh(user: User): Promise<string> {
+    const refreshToken = decrypt(user.refresh_token, this.config.secret)
+    if (!refreshToken || user.refresh_expires_at <= Date.now()) throw new AuthExpiredError()
+    const token = await this.requestToken({ grant_type: 'refresh_token', refresh_token: refreshToken })
+    this.store.saveUser({ ...user, ...this.seal(token) })
+    return token.access_token!
+  }
+
+  private seal(token: TokenResponse) {
+    const now = Date.now()
+    return {
+      access_token: encrypt(token.access_token!, this.config.secret),
+      access_expires_at: now + (token.expires_in ?? 0) * 1000,
+      refresh_token: token.refresh_token ? encrypt(token.refresh_token, this.config.secret) : '',
+      refresh_expires_at: token.refresh_token ? now + (token.refresh_token_expires_in ?? 0) * 1000 : 0,
+    }
+  }
+
+  private async requestToken(params: Record<string, string>): Promise<TokenResponse> {
+    const res = await fetch(`${this.config.accountsBase}/oauth/v3/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: this.config.appId, client_secret: this.config.appSecret, ...params }),
+      signal: AbortSignal.timeout(15_000),
+    })
+    const body = (await res.json().catch(() => ({}))) as TokenResponse
+    if (res.ok && body.access_token) return body
+    const detail = body.error_description ?? `HTTP ${res.status}`
+    if (res.status >= 500) throw new Error(`飞书登录服务暂时不可用：${detail}`)
+    throw new AuthExpiredError(`飞书登录失败：${detail}`)
+  }
+}
+
+function prune(map: Map<string, { expires: number }>) {
+  for (const [key, value] of map) if (value.expires <= Date.now()) map.delete(key)
+}

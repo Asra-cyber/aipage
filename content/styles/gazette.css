@@ -1,0 +1,39 @@
+/* 报刊：报头、通栏标题和分栏线 */
+:root { --ink: #121212; --soft: #5a5a5a; --line: #cfcfcf; --accent: #c5281c; --panel: #f5f5f4; --page: 960px; --measure: 690px; --display: var(--serif); }
+body { font: 18px/1.95 var(--serif); }
+h1, h2, h3 { font-weight: 900; }
+.cover { padding-top: 28px; padding-bottom: 0; text-align: center; }
+.cover::before { content: ""; display: block; height: 7px; border-top: 4px solid var(--ink); border-bottom: 1px solid var(--ink); }
+.cover .label { padding: 9px 0; border-bottom: 1px solid var(--ink); font: 15px/1.5 var(--sans); }
+.cover h1 { margin: clamp(40px, 7vw, 84px) auto 0; font-size: clamp(40px, 8.4vw, 88px); line-height: 1.12; letter-spacing: 0.01em; }
+.cover .lead { max-width: 30em; margin: 28px auto 0; font-family: var(--kai); font-size: clamp(20px, 2.6vw, 25px); line-height: 1.75; }
+.cover .byline { margin-top: clamp(36px, 5vw, 60px); padding: 12px 0; border-block: 1px solid var(--ink); font-family: var(--sans); }
+main > section > :is(p, h2, h3, ul:not([class]), ol:not([class]), blockquote, .note, details) { margin-inline: auto; }
+main > section:first-child { padding-top: 56px; }
+main > section:first-child > p:first-child::first-letter { float: left; margin: 0.06em 0.12em 0 0; font-size: 3.5em; line-height: 0.96; font-weight: 900; color: var(--accent); }
+section > p + p { text-indent: 2em; margin-top: 0.5em; }
+section > h2 { padding-top: 14px; font-size: clamp(25px, 3.4vw, 34px); }
+section > h2::before { content: ""; display: block; width: 56px; margin-bottom: 18px; border-top: 5px solid var(--accent); }
+section > blockquote { max-width: 24em; padding: 28px 0; border-block: 1px solid var(--ink); text-align: center; font-size: clamp(23px, 3.4vw, 32px); line-height: 1.6; font-weight: 700; margin-block: 44px !important; }
+blockquote cite { display: block; margin-top: 10px; font: 15px var(--sans); }
+.facts { gap: 0; border-block: 1px solid var(--ink); text-align: center; }
+.facts > div { padding: 22px 18px; } .facts > div + div { border-left: 1px solid var(--line); }
+.facts dt { font: 15px var(--sans); } .facts dd { font-size: 50px; font-weight: 900; line-height: 1.25; } .facts small { font-size: 14px; }
+.items { gap: 0 0; } .items > * { padding: 0 24px; } .items > * + * { border-left: 1px solid var(--line); } .items > :first-child { padding-left: 0; } .items > :last-child { padding-right: 0; }
+.items p, .steps p, .timeline p, .note, table, .bars, details { font: 16px/1.8 var(--sans); }
+.steps > li { display: grid; grid-template-columns: 3em 1fr; padding: 18px 0; border-top: 1px solid var(--line); }
+.steps > li::before { content: counter(step); grid-row: 1 / 9; font: 900 34px/1.1 var(--serif); color: var(--accent); } .steps > li > * { grid-column: 2; }
+.timeline > li { display: grid; grid-template-columns: 7em 1fr; gap: 0 24px; padding: 18px 0; border-top: 1px solid var(--line); }
+.timeline time { grid-row: 1 / 9; font-weight: 700; color: var(--accent); } .timeline > li > :not(time) { grid-column: 2; }
+.note { padding: 18px 22px; background: var(--panel); } .note.warn { border-top: 3px solid var(--accent); }
+.bars > li::before { height: 16px; background: var(--ink); } .bars > li:first-child::before { background: var(--accent); }
+thead th, tr:first-child > th { border-top: 2px solid var(--ink); border-bottom: 1px solid var(--ink); }
+figcaption { margin-top: 10px; font-family: var(--sans); }
+.band { background: var(--ink); color: #fff; }
+.button { font-family: var(--sans); }
+footer { border-top: 1px solid var(--line); text-align: center; font-family: var(--sans); padding-block: 32px !important; }
+@media (max-width: 720px) {
+  .facts > div + div, .items > * + * { border-left: 0; border-top: 1px solid var(--line); }
+  .items > *, .items > :first-child, .items > :last-child { padding: 18px 0; }
+  .timeline > li { grid-template-columns: 1fr; } .timeline > li > *, .timeline > li > :not(time) { grid-column: 1; grid-row: auto; }
+}

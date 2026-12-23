@@ -1,0 +1,116 @@
+import type { Viewer } from '../auth.ts'
+import type { Doc } from '../db.ts'
+import { articleHeader, tocNav } from '../export.ts'
+import type { Rendered } from '../format/render.ts'
+import type { Problem, TocItem } from '../format/types.ts'
+import { html, type Raw, raw } from '../lib/html.ts'
+import { formatWhen, modeLabel, spineOf } from './home.ts'
+import { icon, layout, mark, paletteMenu, PRODUCT, type Theme, themeButton } from './layout.ts'
+
+export interface DetailOptions {
+  viewer: Viewer
+  doc: Doc
+  docs: Doc[]
+  /** 自由排版的网页在独立的框架里显示，没有正文 */
+  article?: Rendered & { toc: TocItem[]; problems: Problem[] }
+  theme: Theme
+  railClosed: boolean
+  timeZone: string
+}
+
+export function detailPage(opts: DetailOptions): string {
+  const { doc, docs, article } = opts
+  const at = docs.findIndex((d) => d.id === doc.id)
+  const errors = article?.problems.filter((p) => p.level === 'error') ?? []
+  return layout({
+    title: doc.title,
+    theme: opts.theme,
+    palette: article ? doc.style : '',
+    bodyClass: `reader${opts.railClosed ? ' rail-closed' : ''}${article ? '' : ' reader-free'}`,
+    head: html`${article?.features.includes('math') && raw('<link rel="stylesheet" href="/static/katex/katex.min.css">')}
+${article?.features.includes('mermaid') && raw('<script src="/static/mermaid.min.js" defer></script>')}
+${article && raw('<script src="/static/article.js" defer></script>')}`,
+    body: html`
+<aside class="rail" id="rail">
+  <div class="rail-top">
+    <a class="brand" href="/" title="全部文档">${mark}${PRODUCT}</a>
+    <label class="search">${icon('search')}<input type="search" id="rail-filter" placeholder="切换文档" aria-label="按标题筛选文档"></label>
+  </div>
+  <nav aria-label="我的文档"><ul id="rail-list">
+    ${docs.map((d) => html`<li><a href="/d/${d.id}/" ${d.id === doc.id && raw('aria-current="page"')}><i class="spine" style="background:${spineOf(d)}"></i>${d.title}</a></li>`)}
+  </ul></nav>
+</aside>
+<button type="button" class="rail-scrim" data-rail-toggle aria-label="关闭文档列表" tabindex="-1"></button>
+<div class="reader-main">
+  <header class="reader-bar">
+    <button type="button" class="icon-button" data-rail-toggle aria-controls="rail" aria-label="显示或隐藏文档列表" title="显示或隐藏文档列表">${icon('menu')}</button>
+    <p class="reader-title" id="reader-title">${doc.title}</p>
+    <div class="reader-actions" id="reader-actions" data-id="${doc.id}">
+      <a class="bar-button" href="/d/${doc.id}/edit" title="编辑">${icon('edit')}<span>编辑</span></a>
+      <a class="bar-button" href="/api/v1/documents/${doc.id}/export" download title="下载为可以离线打开的 HTML 文件">${icon('download')}<span>下载</span></a>
+      ${!article && html`<a class="bar-button" href="/d/${doc.id}/raw" target="_blank" title="在新窗口打开">${icon('external')}<span>全屏</span></a>`}
+      ${article && paletteMenu(doc.style)}
+      ${themeButton}
+      ${article && html`<button type="button" class="button button-primary" id="publish-open">${doc.cloud_url ? '飞书文档' : '转成飞书文档'}</button>`}
+    </div>
+  </header>
+  ${article
+    ? html`<div class="reader-columns">
+    <main class="reader-article">
+      ${errors.length > 0 && html`<p class="alert">有 ${errors.length} 处内容不符合飞书文档格式，转换前需要修改。<a href="/d/${doc.id}/edit">去修改</a></p>`}
+      <article class="article">${raw(article.cover)}${articleHeader(doc.title, html`<p class="article-meta">${formatWhen(doc.updated_at, opts.timeZone)} 修改，共 ${doc.word_count.toLocaleString('zh-CN')} 字</p>`)}${raw(article.html)}</article>
+      <nav class="pager" aria-label="切换文档">${pagerLink(docs[at - 1], '上一篇', 'prev')}${pagerLink(docs[at + 1], '下一篇', 'next')}</nav>
+    </main>
+    ${tocNav(article.toc)}
+  </div>`
+    : html`<iframe class="free-frame" src="/d/${doc.id}/raw" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>`}
+</div>
+${article && publishDialog(opts)}`,
+  })
+}
+
+const pagerLink = (doc: Doc | undefined, label: string, rel: 'prev' | 'next'): Raw | undefined =>
+  doc && html`<a class="pager-${rel}" rel="${rel}" href="/d/${doc.id}/"><small>${label}</small>${doc.title}</a>`
+
+/** 各个状态的内容都写在页面里，由脚本切换显示哪一段 */
+function publishDialog({ doc, viewer }: DetailOptions): Raw {
+  const outdated = doc.cloud_url && doc.cloud_source_at !== doc.updated_at
+  const state = doc.cloud_state === 'publishing' ? 'working' : !viewer.user ? 'login' : doc.cloud_state === 'failed' ? 'failed' : doc.cloud_url ? 'done' : 'ready'
+  return html`
+<dialog class="dialog" id="publish" data-state="${state}" aria-labelledby="publish-title">
+  <button type="button" class="dialog-close" data-close aria-label="关闭">×</button>
+  <h2 id="publish-title">转成飞书文档</h2>
+  <section data-for="login">
+    <p>登录飞书后，会在你的云空间里创建一篇飞书文档。</p>
+    <div class="dialog-actions"><a class="button button-primary" href="/login?next=${encodeURIComponent(`/d/${doc.id}/#publish`)}">登录飞书</a></div>
+  </section>
+  <section data-for="ready">
+    <p>内容通过飞书开放接口逐项写入，不经过大模型，文字不会被改动。新文档只有你自己能看到。</p>
+    <label class="field-input">存放的文件夹（可选）<input type="url" id="publish-folder" placeholder="粘贴飞书文件夹链接，不填则放在“我的空间”" autocomplete="off"></label>
+    <div class="dialog-actions"><button type="button" class="button button-primary" data-publish="">开始转换</button></div>
+  </section>
+  <section data-for="working">
+    <p id="publish-stage" role="status">${doc.cloud_stage || '准备中'}</p>
+    <progress id="publish-progress" max="100" value="${doc.cloud_progress}"></progress>
+    <p class="muted">可以关闭这个页面，转换会继续。</p>
+  </section>
+  <section data-for="done">
+    <p id="publish-summary">${outdated ? '转换之后又有修改，还没有同步到飞书文档。' : '飞书文档和这里的内容一致。'}</p>
+    <ul class="publish-notes" id="publish-notes">${doc.cloud_notes.map((n) => html`<li>${n}</li>`)}</ul>
+    <div class="dialog-actions">
+      <button type="button" class="button" data-publish="new">另建一篇</button>
+      <button type="button" class="button" data-publish="" id="publish-update" ${!outdated && 'hidden'}>更新飞书文档</button>
+      <a class="button button-primary" id="publish-link" href="${doc.cloud_url}" target="_blank" rel="noopener noreferrer">打开飞书文档</a>
+    </div>
+  </section>
+  <section data-for="conflict">
+    <p>这篇飞书文档被修改过。更新会用这里的内容替换全文，那边的修改和评论会丢失。</p>
+    <div class="dialog-actions"><button type="button" class="button button-danger" data-publish="force">覆盖</button><button type="button" class="button button-primary" data-publish="new">另建一篇</button></div>
+  </section>
+  <section data-for="failed">
+    <p class="alert" id="publish-error">${doc.cloud_error}</p>
+    <p class="muted" id="publish-hint"></p>
+    <div class="dialog-actions"><button type="button" class="button button-primary" data-publish="">重试</button></div>
+  </section>
+</dialog>`
+}

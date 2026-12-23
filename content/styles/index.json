@@ -1,0 +1,8 @@
+[
+  {"name": "gazette", "label": "报刊", "fit": "长文、访谈、观点", "look": "宋体大标题，黑白配朱红，用细线分栏。", "field": "#f3f2ee", "on": "#121212", "spine": "#c5281c"},
+  {"name": "grid", "label": "网格", "fit": "方案、提案、作品集", "look": "群青封面，小标题悬在左侧，字号对比强烈。", "field": "#1b2bff", "on": "#ffffff", "spine": "#1b2bff"},
+  {"name": "manual", "label": "手册", "fit": "教程、操作指南、规范", "look": "黄黑配色，粗线框，步骤编号醒目。", "field": "#ffd400", "on": "#111111", "spine": "#e0b800"},
+  {"name": "ledger", "label": "账册", "fit": "数据报告、周报、财务", "look": "墨绿细线，等宽数字，表格是主角。", "field": "#0b5d45", "on": "#f3faf5", "spine": "#0b8a62"},
+  {"name": "poster", "label": "海报", "fit": "活动、发布、招募", "look": "柿红大色块，超大标题，信息少而响亮。", "field": "#ff5a36", "on": "#2a0a12", "spine": "#ff5a36"},
+  {"name": "night", "label": "夜读", "fit": "故事、复盘、演讲稿", "look": "深青夜色配月光，字体轻，适合从头读到尾。", "field": "#0d2b30", "on": "#ffe3d1", "spine": "#3d7c7a"}
+]

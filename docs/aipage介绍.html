@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="mode" content="feishu">
+<meta name="palette" content="graphite">
+<title>aipage：AI 写文档，一键转进飞书</title>
+</head>
+<body>
+<callout emoji="💡" background-color="light-gray" border-color="gray">
+  <p><strong>aipage 是一个给 AI 用的文档编写工具。</strong>AI 用 HTML 写出和飞书文档一样的内容，你在网页上看效果，满意后点一下就转成真正的飞书文档。这篇介绍就是用它写的。</p>
+</callout>
+
+<figure align="center"><img src="./images/首页.webp" width="820"><figcaption>首页选写作方式：左边是飞书文档，右边是自由排版</figcaption></figure>
+
+<h1>从一句话到一篇飞书文档</h1>
+<p>你只需要说清楚要写什么，再看一眼结果。写作、查错和保存由 AI 通过命令行完成。</p>
+<whiteboard type="mermaid">graph LR
+  A[说出要求] --> B[AI 写 HTML]
+  B --> C{检查格式}
+  C -->|有问题| B
+  C -->|通过| D[网页预览]
+  D --> E[转成飞书文档]</whiteboard>
+<p>检查会指出第几行有问题、该怎么改，AI 照着修正即可。你也可以在网页的编辑器里自己动手：左边改源码，右边实时预览。</p>
+
+<h1>写的时候就是飞书文档的样子</h1>
+<p>每种飞书文档内容都有对应的 HTML 标签。下面是一小段源码和它的效果：</p>
+<grid>
+  <column width-ratio="0.55">
+    <pre lang="html"><code>&lt;callout emoji="📌"
+  background-color="light-yellow"
+  border-color="yellow"&gt;
+  &lt;p&gt;周五前确认预算&lt;/p&gt;
+&lt;/callout&gt;
+&lt;checkbox done="true"&gt;写初稿&lt;/checkbox&gt;
+&lt;checkbox&gt;发给同事看&lt;/checkbox&gt;</code></pre>
+  </column>
+  <column width-ratio="0.45">
+    <callout emoji="📌" background-color="light-yellow" border-color="yellow"><p>周五前确认预算</p></callout>
+    <checkbox done="true">写初稿</checkbox>
+    <checkbox>发给同事看</checkbox>
+  </column>
+</grid>
+<p>目前支持的内容：</p>
+<table>
+  <colgroup><col width="140"><col width="680"></colgroup>
+  <tr><th>类别</th><th>内容</th></tr>
+  <tr><th>文字</th><td>标题、段落、列表、待办、引用、代码、公式、日期、@人、@文档</td></tr>
+  <tr><th>版面</th><td>高亮块、分栏、折叠、分割线</td></tr>
+  <tr><th>表格</th><td>普通表格、能计算公式的电子表格、带状态和进度的多维表格</td></tr>
+  <tr><th>图</th><td>图片、SVG，以及流程图、时序图、甘特图和思维导图</td></tr>
+  <tr><th>附件和嵌入</th><td>文件、音视频、内嵌网页、群名片</td></tr>
+</table>
+
+<h1>转换不经过大模型，文字不会被改写</h1>
+<p>程序把 HTML 解析成飞书文档的块结构，网页预览和转换用的是同一份数据，再通过飞书开放接口逐项写入。</p>
+<p>改完再转一次，更新的还是原来那篇：</p>
+<ul>
+  <li><strong>中途失败不丢内容：</strong>新内容全部写好后，才会删除旧内容</li>
+  <li><strong>不会悄悄覆盖别人的修改：</strong>飞书文档被改过时，会先问你要覆盖还是另建一篇</li>
+</ul>
+<details><summary>各类内容用到的接口</summary>
+<table>
+  <colgroup><col width="410"><col width="410"></colgroup>
+  <tr><th>内容</th><th>写入方式</th></tr>
+  <tr><td>文字、列表、代码、公式、高亮块、分栏、表格</td><td>创建嵌套块</td></tr>
+  <tr><td>图片、SVG、附件、音视频</td><td>上传素材，再替换块内容</td></tr>
+  <tr><td>流程图、时序图、甘特图、思维导图</td><td>创建画板，由飞书解析 Mermaid 或 PlantUML</td></tr>
+  <tr><td>电子表格、多维表格</td><td>创建空表，再写入数据</td></tr>
+</table>
+</details>
+
+<h1>七套配色，只用在图表和部分文字上</h1>
+<p>配色不改变页面底色，只负责图表、标题、链接和状态标记。写之前可以指定，写完也能随时换；不指定时由 AI 按内容挑选。</p>
+<svg width="820" viewBox="0 0 820 236" xmlns="http://www.w3.org/2000/svg" font-family="PingFang SC, Microsoft YaHei, sans-serif" text-anchor="middle">
+  <rect width="820" height="236" fill="var(--paper)"/>
+  <rect x="0" y="16" width="100" height="30" fill="#262b59"/><rect x="0" y="46" width="100" height="30" fill="#314b9d"/><rect x="0" y="76" width="100" height="30" fill="#3477da"/><rect x="0" y="106" width="100" height="30" fill="#51aafe"/><rect x="0" y="136" width="100" height="30" fill="#96d3ff"/>
+  <text x="50" y="196" font-size="17" font-weight="600" fill="var(--ink)">靛青</text><text x="50" y="220" font-size="14" fill="var(--ink-2)">单色渐变</text>
+  <rect x="120" y="16" width="100" height="30" fill="#003740"/><rect x="120" y="46" width="100" height="30" fill="#07829b"/><rect x="120" y="76" width="100" height="30" fill="#9c53a3"/><rect x="120" y="106" width="100" height="30" fill="#008872"/><rect x="120" y="136" width="100" height="30" fill="#dd9314"/>
+  <text x="170" y="196" font-size="17" font-weight="600" fill="var(--ink)">珐琅</text><text x="170" y="220" font-size="14" fill="var(--ink-2)">三角配色</text>
+  <rect x="240" y="16" width="100" height="30" fill="#003932"/><rect x="240" y="46" width="100" height="30" fill="#03614b"/><rect x="240" y="76" width="100" height="30" fill="#328e60"/><rect x="240" y="106" width="100" height="30" fill="#74b879"/><rect x="240" y="136" width="100" height="30" fill="#b2d89b"/>
+  <text x="290" y="196" font-size="17" font-weight="600" fill="var(--ink)">雾林</text><text x="290" y="220" font-size="14" fill="var(--ink-2)">类似色，冷</text>
+  <rect x="360" y="16" width="100" height="30" fill="#4f1c2d"/><rect x="360" y="46" width="100" height="30" fill="#8d2a39"/><rect x="360" y="76" width="100" height="30" fill="#c84c3c"/><rect x="360" y="106" width="100" height="30" fill="#f57e48"/><rect x="360" y="136" width="100" height="30" fill="#feba86"/>
+  <text x="410" y="196" font-size="17" font-weight="600" fill="var(--ink)">落日</text><text x="410" y="220" font-size="14" fill="var(--ink-2)">类似色，暖</text>
+  <rect x="480" y="16" width="100" height="30" fill="#04304a"/><rect x="480" y="46" width="100" height="30" fill="#067bba"/><rect x="480" y="76" width="100" height="30" fill="#5972af"/><rect x="480" y="106" width="100" height="30" fill="#0b848f"/><rect x="480" y="136" width="100" height="30" fill="#d17236"/>
+  <text x="530" y="196" font-size="17" font-weight="600" fill="var(--ink)">青铜</text><text x="530" y="220" font-size="14" fill="var(--ink-2)">互补色</text>
+  <rect x="600" y="16" width="100" height="30" fill="#401d64"/><rect x="600" y="46" width="100" height="30" fill="#656cb9"/><rect x="600" y="76" width="100" height="30" fill="#895cb3"/><rect x="600" y="106" width="100" height="30" fill="#3e8651"/><rect x="600" y="136" width="100" height="30" fill="#c3a958"/>
+  <text x="650" y="196" font-size="17" font-weight="600" fill="var(--ink)">鸢尾</text><text x="650" y="220" font-size="14" fill="var(--ink-2)">分裂互补</text>
+  <rect x="720" y="16" width="100" height="37.5" fill="#303031"/><rect x="720" y="53.5" width="100" height="37.5" fill="#797a7d"/><rect x="720" y="91" width="100" height="37.5" fill="#c9cacd"/><rect x="720" y="128.5" width="100" height="37.5" fill="#df2b21"/>
+  <text x="770" y="196" font-size="17" font-weight="600" fill="var(--ink)">石墨</text><text x="770" y="220" font-size="14" fill="var(--ink-2)">无彩色</text>
+</svg>
+<p>流程图和 SVG 图会带着配色一起转进飞书，文字则使用飞书自己的颜色。</p>
+
+<h1>不需要转飞书时，可以自由排版</h1>
+<p>关掉飞书文档模式，AI 就不受格式限制，自己设计整个版面。</p>
+<table>
+  <colgroup><col width="140"><col width="340"><col width="340"></colgroup>
+  <tr><th></th><th>飞书文档</th><th>自由排版</th></tr>
+  <tr><th>适合</th><td>方案、周报、纪要等要协作的文档</td><td>报告、活动页、故事等要展示的页面</td></tr>
+  <tr><th>外观</th><td>和飞书一致，7 套配色</td><td>AI 设计，6 种风格可选</td></tr>
+  <tr><th>模板</th><td>4 个</td><td>6 个</td></tr>
+  <tr><th>转成飞书文档</th><td>可以</td><td>不可以</td></tr>
+  <tr><th>导出 HTML</th><td>可以</td><td>可以</td></tr>
+</table>
+<figure align="center"><img src="./images/自由排版模板.webp" width="820"><figcaption>自由排版的 6 个模板，每个都能换成任意一种风格</figcaption></figure>
+
+<h1>开始使用</h1>
+<p>写作和预览不需要登录。以下步骤适用于 macOS，电脑上要有 Node.js 24 或更高版本。</p>
+<ol>
+  <li>在项目目录安装，装好后在后台运行，登录电脑时自动启动：
+    <pre lang="bash"><code>npm install
+npm run deploy</code></pre>
+  </li>
+  <li>浏览器打开 <code>http://localhost:3780</code>，选择写作方式和配色。</li>
+  <li>安装给 AI 用的命令行工具：
+    <pre lang="bash"><code>npm install -g http://localhost:3780/cli/aipage.tgz</code></pre>
+  </li>
+  <li>告诉 Claude Code、Cursor 这类 AI：“用 aipage 写一篇文档，先运行 aipage guide 看写作说明”，后面接上你的要求。</li>
+</ol>
+<p>只能聊天的 AI 也能用：在首页点「复制写作说明给 AI」，再把它写出的 HTML 粘贴到新建的文档里。</p>
+<p>第一次转成飞书文档前，要连接一个飞书应用。点网页右上角的「登录飞书」，按页面上的三步完成。</p>
+
+<h1>现在还做不到的</h1>
+<ul>
+  <li><strong>飞书接口不支持的内容：</strong>思维笔记、任务、投票不能创建，单元格不能设底色。检查时会指出来，并给出替代写法</li>
+  <li><strong>保留评论：</strong>更新飞书文档会替换全文，原来的评论会丢失</li>
+  <li><strong>转回来：</strong>只能从 HTML 转成飞书文档，在飞书里做的修改不会同步回 aipage</li>
+</ul>
+<p>转换已在真实飞书里用包含全部格式的示例验证过。还有两处只做过模拟测试：在网页上登录飞书后转换，以及上传超过 20 MB 的附件。</p>
+</body>
+</html>

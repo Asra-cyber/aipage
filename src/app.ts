@@ -1,0 +1,296 @@
+import { join } from 'node:path'
+import { type Context, Hono } from 'hono'
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
+import { bearer, type Env, privateApi, publicApi } from './api.ts'
+import { Auth, LOGIN_SECONDS, safeNext, SESSION_SECONDS } from './auth.ts'
+import { DEFAULT_URL } from './cli/client.ts'
+import { canonicalUrl, canSetupInBrowser, type Config, isConfigured, isTrustedHost, saveCredentials } from './config.ts'
+import type { Doc, Store } from './db.ts'
+import { ApiError } from './errors.ts'
+import { CLI_PACKAGE, linkedHead, PUBLIC_DIR, standalonePage, VENDOR } from './export.ts'
+import { AuthExpiredError, RateLimiter } from './feishu/http.ts'
+import { EMBED_HOSTS } from './format/embeds.ts'
+import { PALETTES } from './format/palettes.ts'
+import { parseCloudDoc } from './format/parse.ts'
+import { renderCloudDoc } from './format/render.ts'
+import { readSource } from './format/source.ts'
+import { tocOf } from './format/text.ts'
+import { assembleFree } from './free/page.ts'
+import { STYLES, TEMPLATES, templateSource } from './free/presets.ts'
+import { extensionOf, fileResponse } from './lib/files.ts'
+import { Library } from './library.ts'
+import { VERSION } from './version.ts'
+import { detailPage } from './views/detail.ts'
+import { editPage } from './views/edit.ts'
+import { homePage } from './views/home.ts'
+import type { Theme } from './views/layout.ts'
+import { devicePage, loginPage, setupPage } from './views/login.ts'
+import { aiPage, templatesPage } from './views/pages.ts'
+
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'", // 列宽、图片宽度与公式排版使用行内样式
+  "img-src 'self' data: https: http:", // 文档里可以引用网络图片
+  `frame-src 'self' ${EMBED_HOSTS.map((h) => `https://${h}`).join(' ')}`,
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join('; ')
+
+/** 自由排版的网页可能带脚本。放进沙盒后它没有本站身份，读不到 Cookie，也不能调用本站接口 */
+const FREE_CSP = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads; frame-ancestors 'self'"
+
+/** 外部链接在新窗口打开；编辑时记住滚动位置。只在预览时加入，不会出现在导出的文件里 */
+const FREE_PREVIEW = `<script>(()=>{addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(a&&/^https?:/.test(a.getAttribute('href')))a.target='_blank'},true);if(parent===window)return;addEventListener('message',e=>{if(e.source===parent&&e.data&&typeof e.data.scrollTo==='number')scrollTo(0,e.data.scrollTo)});addEventListener('scroll',()=>parent.postMessage({scrolled:scrollY},'*'),{passive:true})})()</script>`
+
+/** 可以在浏览器中直接展示的附件类型，其余一律按下载处理 */
+const INLINE_TYPES = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg', 'mp4', 'm4v', 'mov', 'webm', 'mp3', 'm4a', 'aac', 'wav', 'ogg', 'pdf',
+])
+
+export function createApp(config: Config, store: Store): Hono<Env> {
+  const auth = new Auth(config, store, new RateLimiter(config.intervalScale))
+  const library = new Library(config, store, auth)
+  const secure = config.baseUrl.startsWith('https://')
+  const cookie = { httpOnly: true, sameSite: 'Lax', path: '/', secure } as const
+  const origin = new URL(config.baseUrl).origin
+
+  const app = new Hono<Env>()
+
+  const themeOf = (c: Context): Theme => {
+    const value = getCookie(c, 'theme')
+    return value === 'light' || value === 'dark' ? value : ''
+  }
+
+  /** 没有可用的应用凭证时显示配置步骤，否则显示登录按钮 */
+  const showLogin = async (c: Context, status: 200 | 400, next: string, error?: string) => {
+    const base = { theme: themeOf(c), error, redirectUri: auth.redirectUri, local: auth.local }
+    const appStatus = isConfigured(config) ? await auth.app.status(auth.redirectUri) : null
+    if (!appStatus || (appStatus.rejected && canSetupInBrowser(config))) {
+      return c.html(
+        setupPage({ ...base, error: error ?? appStatus?.problem, appId: config.appId, formAllowed: canSetupInBrowser(config) }),
+        status,
+      )
+    }
+    return c.html(
+      loginPage({
+        ...base, next, status: appStatus,
+        safetyUrl: auth.app.safetyUrl(), permissionUrl: auth.app.permissionUrl(appStatus.missing),
+      }),
+      status,
+    )
+  }
+
+  app.use(async (c, next) => {
+    if (!isTrustedHost(config, c.req.header('host') ?? new URL(c.req.url).host)) return c.text('请求地址不正确', 403)
+    // 浏览器发出的写请求都带 Origin，只接受本站页面发起的。命令行不带 Origin，但网页表单必须带
+    const isWrite = c.req.method !== 'GET' && c.req.method !== 'HEAD'
+    const from = c.req.header('origin')
+    if (isWrite && from !== origin && (from !== undefined || !c.req.path.startsWith('/api/v1/'))) {
+      return c.json({ error: { code: 'FORBIDDEN', message: `请求来源不正确，请通过 ${origin} 访问` } }, 403)
+    }
+    const canonical = c.req.method === 'GET' && !c.req.path.startsWith('/api/') && canonicalUrl(config, new URL(c.req.url))
+    if (canonical) return c.redirect(canonical)
+    await next()
+    const h = c.res.headers
+    if (!h.has('content-security-policy')) h.set('content-security-policy', CSP)
+    h.set('x-content-type-options', 'nosniff')
+    h.set('referrer-policy', 'same-origin')
+  })
+
+  app.onError((err, c) => {
+    const isApi = c.req.path.startsWith('/api/')
+    if (err instanceof ApiError) {
+      return isApi ? c.json({ error: { code: err.code, message: err.message, hint: err.hint } }, err.status) : c.text(err.message, err.status)
+    }
+    if (err instanceof AuthExpiredError) {
+      return isApi ? c.json({ error: { code: 'AUTH_REQUIRED', message: err.message } }, 401) : showLogin(c, 400, '/', err.message)
+    }
+    if (isApi && err instanceof SyntaxError) return c.json({ error: { code: 'INVALID_ARGUMENT', message: '请求内容不是合法的 JSON' } }, 400)
+    console.error(`[${c.req.method} ${c.req.path}]`, err)
+    return isApi ? c.json({ error: { code: 'INTERNAL', message: err.message } }, 500) : c.text('服务出错，请稍后重试', 500)
+  })
+
+  // ── 静态资源 ──
+  const immutable = { 'cache-control': 'public, max-age=3600' }
+  app.get('/static/katex/katex.min.css', (c) => fileResponse(VENDOR.katexCss, c.req.raw, immutable))
+  app.get('/static/katex/fonts/:file{[\\w-]+\\.\\w+}', (c) =>
+    fileResponse(join(VENDOR.katexFonts, c.req.param('file')), c.req.raw, immutable),
+  )
+  app.get('/static/mermaid.min.js', (c) => fileResponse(VENDOR.mermaid, c.req.raw, immutable))
+  app.get('/static/:file{[\\w-]+\\.\\w+}', (c) => fileResponse(join(PUBLIC_DIR, c.req.param('file')), c.req.raw))
+
+  // ── 登录 ──
+  app.get('/login', (c) => showLogin(c, 200, safeNext(c.req.query('next'))))
+
+  // 首次使用时在网页上填写应用凭证。凭证有效期间不能修改
+  app.post('/setup', async (c) => {
+    const usable = isConfigured(config) && !(await auth.app.status(auth.redirectUri)).rejected
+    if (usable || !canSetupInBrowser(config)) return c.redirect('/login', 303)
+    const form = await c.req.parseBody()
+    const appId = String(form.app_id ?? '').trim()
+    const appSecret = String(form.app_secret ?? '').trim()
+    const again = (error: string) =>
+      c.html(setupPage({ theme: themeOf(c), error, redirectUri: auth.redirectUri, appId, formAllowed: true, local: auth.local }), 400)
+    if (!/^cli_\w+$/.test(appId) || !appSecret) return again('请填写以 cli_ 开头的 App ID，以及 App Secret')
+    try {
+      await auth.app.tenantToken(appId, appSecret)
+    } catch (err) {
+      return again((err as Error).message)
+    }
+    saveCredentials(config, appId, appSecret)
+    auth.app.forget()
+    return c.redirect('/login', 303)
+  })
+
+  app.get('/auth/login', async (c) => {
+    if (!isConfigured(config)) return c.redirect('/login')
+    const { url, sealed } = await auth.begin(c.req.query('next') ?? '/')
+    setCookie(c, 'login', sealed, { ...cookie, maxAge: LOGIN_SECONDS })
+    return c.redirect(url)
+  })
+
+  app.get('/auth/callback', async (c) => {
+    const sealed = getCookie(c, 'login')
+    deleteCookie(c, 'login', cookie)
+    const { code, state, error } = c.req.query()
+    if (error) return showLogin(c, 400, '/', '你取消了授权')
+    if (!code || !state) return showLogin(c, 400, '/', '登录请求不完整，请重新登录')
+    const { session, next } = await auth.complete(sealed, state, code)
+    if (session) setCookie(c, 'session', session, { ...cookie, maxAge: SESSION_SECONDS })
+    return c.redirect(next)
+  })
+
+  app.post('/auth/logout', (c) => {
+    auth.logout(getCookie(c, 'session'))
+    deleteCookie(c, 'session', cookie)
+    return c.redirect(auth.local ? '/' : '/login')
+  })
+
+  // 安装包里没有私密内容，npm 下载时也不带登录信息
+  app.get('/cli/aipage.tgz', (c) => fileResponse(CLI_PACKAGE, c.req.raw, { 'cache-control': 'no-store' }))
+
+  // ── 接口，网页和命令行共用 ──
+  app.route('/api/v1', publicApi(config, auth, VERSION))
+  app.use('/api/v1/*', async (c, next) => {
+    const viewer = auth.viewer(bearer(c.req.header('authorization')) ?? getCookie(c, 'session'))
+    if (!viewer) throw new AuthExpiredError('尚未登录或登录已过期')
+    c.set('viewer', viewer)
+    await next()
+    if (!c.res.headers.has('cache-control')) c.res.headers.set('cache-control', 'private, no-store')
+  })
+  app.route('/api/v1', privateApi(config, store, library))
+  app.post('/api/v1/logout', (c) => {
+    auth.logout(bearer(c.req.header('authorization')))
+    return c.json({ ok: true })
+  })
+  app.all('/api/*', () => {
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在')
+  })
+
+  // ── 网页。本机使用时不要求登录 ──
+  app.use(async (c, next) => {
+    const viewer = auth.viewer(getCookie(c, 'session'))
+    if (!viewer) {
+      const { pathname, search } = new URL(c.req.url)
+      return c.redirect(pathname === '/' ? '/login' : `/login?next=${encodeURIComponent(pathname + search)}`)
+    }
+    c.set('viewer', viewer)
+    await next()
+    if (!c.res.headers.has('cache-control')) c.res.headers.set('cache-control', 'private, no-cache')
+  })
+
+  // 批准命令行登录
+  app.get('/auth/device', (c) => {
+    const { user } = c.get('viewer')
+    const code = c.req.query('code') ?? ''
+    return user ? c.html(devicePage({ theme: themeOf(c), user, code, state: auth.hasPendingDevice(code) ? 'confirm' : 'expired' })) : c.redirect('/')
+  })
+  app.post('/auth/device', async (c) => {
+    const { user } = c.get('viewer')
+    if (!user) return c.redirect('/')
+    const code = String((await c.req.parseBody()).code ?? '')
+    return c.html(devicePage({ theme: themeOf(c), user, code, state: auth.approveDevice(code, user.open_id) ? 'done' : 'expired' }))
+  })
+
+  app.get('/', (c) => {
+    const viewer = c.get('viewer')
+    return c.html(homePage({ viewer, docs: store.docs(viewer.owner), settings: store.settings(viewer.owner), theme: themeOf(c), timeZone: config.timeZone }))
+  })
+
+  app.get('/ai', (c) =>
+    c.html(
+      aiPage({
+        viewer: c.get('viewer'), settings: store.settings(c.get('viewer').owner), theme: themeOf(c), local: auth.local,
+        installCommand: `npm install -g ${config.baseUrl}/cli/aipage.tgz`,
+        loginCommand: `aipage login${config.baseUrl === DEFAULT_URL ? '' : ` --url ${config.baseUrl}`}`,
+      }),
+    ),
+  )
+
+  const freeHtml = (c: Context, page: string) => {
+    c.header('content-security-policy', FREE_CSP)
+    return c.html(page)
+  }
+
+  app.get('/templates', (c) => c.html(templatesPage({ viewer: c.get('viewer'), theme: themeOf(c), palette: store.settings(c.get('viewer').owner).palette })))
+  app.get('/templates/:mode/:name', (c) => {
+    const template = TEMPLATES.find((t) => t.mode === c.req.param('mode') && t.name === c.req.param('name'))
+    if (!template) return c.notFound()
+    const look = [...STYLES, ...PALETTES].find((s) => s.name === c.req.query(template.mode === 'free' ? 'style' : 'palette'))?.name
+    const source = readSource(templateSource(template, look))
+    if (template.mode === 'free') return freeHtml(c, assembleFree(source, () => undefined, FREE_PREVIEW))
+    const doc = parseCloudDoc(source, config.timeZone)
+    const article = renderCloudDoc(doc, { timeZone: config.timeZone, asset: () => undefined })
+    return c.html(standalonePage(doc.title, article, tocOf(doc.blocks, doc.roots), linkedHead(article.features, doc.palette), themeOf(c)))
+  })
+
+  const docOf = (c: Context<Env>): Doc | undefined => store.doc(c.get('viewer').owner, c.req.param('id') ?? '')
+
+  app.get('/d/:id', (c) => c.redirect(`/d/${encodeURIComponent(c.req.param('id'))}/`, 301))
+
+  app.get('/d/:id/', async (c) => {
+    const doc = docOf(c)
+    if (!doc) return c.redirect('/')
+    const viewer = c.get('viewer')
+    const article = doc.mode === 'feishu' ? await library.article(doc) : undefined
+    return c.html(
+      detailPage({
+        viewer, doc, docs: store.docs(viewer.owner), theme: themeOf(c), railClosed: getCookie(c, 'rail') === 'closed', timeZone: config.timeZone,
+        ...(article ? { article: { ...article, toc: article.inspection.toc, problems: article.inspection.problems } } : {}),
+      }),
+    )
+  })
+
+  app.get('/d/:id/edit', (c) => {
+    const doc = docOf(c)
+    return doc ? c.html(editPage({ doc, theme: themeOf(c) })) : c.redirect('/')
+  })
+
+  /** 单独的网页，用于全屏查看和编辑时的预览 */
+  app.get('/d/:id/raw', async (c) => {
+    const doc = docOf(c)
+    if (!doc) return c.notFound()
+    const draft = c.req.query('draft') !== undefined
+    const thumb = c.req.query('thumb') !== undefined
+    if (library.modeOf(doc, draft) === 'free') return freeHtml(c, await library.freePage(doc, { draft, extraHead: thumb ? '' : FREE_PREVIEW }))
+    const article = await library.article(doc, { draft })
+    return c.html(standalonePage(article.inspection.title, article, article.inspection.toc, linkedHead(article.features, article.inspection.style, thumb), themeOf(c)))
+  })
+
+  app.get('/d/:id/assets/:file{[\\w-]+\\.\\w+}', (c) => {
+    const doc = docOf(c)
+    if (!doc) return c.notFound()
+    const file = c.req.param('file')
+    const ext = extensionOf(file)
+    return fileResponse(join(library.assetDir(doc.id), file), c.req.raw, {
+      // 附件来自文档，不能让其中的脚本以本站身份执行。PDF 阅读器在 sandbox 下无法工作，它本身不执行页面脚本
+      ...(ext === 'pdf' ? {} : { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" }),
+      ...(INLINE_TYPES.has(ext) ? {} : { 'content-disposition': 'attachment', 'content-type': 'application/octet-stream' }),
+    })
+  })
+
+  return app
+}

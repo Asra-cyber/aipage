@@ -1,0 +1,33 @@
+/* 海报：柿红色块、超大标题 */
+:root { --bg: #ff5a36; --ink: #2a0a12; --soft: #5e2a2c; --line: #2a0a12; --accent: #2a0a12; --on-accent: #ffd7dc; --panel: #ffd7dc; --page: 1180px; --measure: 660px; --space: clamp(48px, 7vw, 100px); }
+body { font-size: 18px; font-weight: 500; line-height: 1.7; }
+h1, h2, h3 { font-weight: 900; letter-spacing: -0.02em; }
+.cover { position: relative; overflow: hidden; display: flex; flex-direction: column; min-height: min(94vh, 860px); padding-block: 30px 40px; isolation: isolate; }
+.cover::before { content: ""; position: absolute; z-index: -1; right: -9vw; top: 14%; width: min(62vw, 720px); aspect-ratio: 1; border-radius: 50%; background: #ffd7dc; }
+.cover::after { content: ""; position: absolute; z-index: -1; right: min(31vw, 380px); top: 56%; width: min(26vw, 290px); aspect-ratio: 1; border-radius: 50%; background: #ffb400; }
+.cover .label { font-weight: 800; font-size: 18px; }
+.cover h1 { margin: auto 0 28px; padding-top: 80px; font-size: clamp(60px, 15.5vw, 212px); line-height: 0.96; letter-spacing: -0.05em; text-wrap: initial; }
+.cover .lead { max-width: 24em; font-size: clamp(20px, 2.4vw, 28px); line-height: 1.5; font-weight: 700; }
+.cover .byline { margin-top: 14px; font-size: 17px; color: inherit; } .cover .actions { margin-top: 26px; }
+main > section { padding-top: var(--space) !important; }
+main > section:nth-child(3n + 1) { background: #ffd7dc; } main > section:nth-child(3n + 2) { background: #2a0a12; color: #ffd7dc; --line: #ffd7dc; --ink: #ffd7dc; --soft: #e7b0b7; --accent: #ff5a36; --on-accent: #2a0a12; } main > section:nth-child(3n) { background: #ffb400; }
+main > section.band { background: #ff5a36; color: #2a0a12; --ink: #2a0a12; --accent: #2a0a12; --on-accent: #ffd7dc; }
+section > h2 { max-width: none; font-size: clamp(38px, 7vw, 92px); line-height: 1.02; letter-spacing: -0.04em; } section > h2 + * { margin-top: 32px; }
+section > p { font-size: clamp(18px, 1.9vw, 23px); line-height: 1.65; }
+.facts { gap: 24px; } .facts dt { font-weight: 700; } .facts dd { font-size: clamp(64px, 10vw, 136px); font-weight: 900; line-height: 0.98; letter-spacing: -0.06em; } .facts small { margin-top: 10px; font-size: 16px; color: inherit; }
+.items { gap: 36px 28px; } .items h3 { font-size: clamp(25px, 2.8vw, 36px); line-height: 1.15; } .items p { margin-top: 10px; }
+.items > * { padding-top: 18px; border-top: 6px solid var(--ink); }
+.timeline > li { display: grid; grid-template-columns: minmax(4.4em, 0.32fr) 1fr; gap: 0 24px; padding: 20px 0; border-top: 4px solid var(--ink); }
+.timeline time { grid-row: 1 / 9; font-size: clamp(26px, 4vw, 48px); font-weight: 900; line-height: 1.1; letter-spacing: -0.03em; } .timeline > li > :not(time) { grid-column: 2; } .timeline h3 { font-size: clamp(21px, 2.4vw, 30px); }
+.steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 32px 28px; } .steps > li::before { content: counter(step); display: block; font-size: 88px; font-weight: 900; line-height: 1; letter-spacing: -0.05em; } .steps h3 { margin-top: 8px; font-size: 25px; }
+.button { padding: 17px 36px; border-radius: 99px; font-size: 20px; font-weight: 800; }
+.note { padding: 22px 28px; border-radius: 26px; background: var(--ink); color: #ffd7dc; } section:nth-child(3n + 2) .note { color: #2a0a12; }
+main .note.warn { background: #ff5a36; color: #2a0a12; border: 5px solid #2a0a12; } main > section:nth-child(3n + 2) .note.warn { border-color: #ffd7dc; }
+.bars > li::before { height: 42px; border-radius: 0 21px 21px 0; } .bars b { font-size: 25px; font-weight: 900; } .bars span { font-weight: 700; }
+table { border-top: 6px solid var(--ink); } th, td { border-bottom: 2px solid var(--ink); font-weight: 600; } 
+details { border-bottom: 4px solid var(--ink); padding: 18px 0; } summary { font-size: clamp(20px, 2.2vw, 27px); font-weight: 800; } section > details { max-width: none; }
+blockquote { max-width: none !important; font-size: clamp(30px, 5vw, 62px); line-height: 1.14; font-weight: 900; letter-spacing: -0.03em; } blockquote cite { display: block; margin-top: 16px; font-size: 18px; font-weight: 600; letter-spacing: 0; color: inherit; }
+.tag { border-width: 2px; border-radius: 99px; font-weight: 700; }
+code, pre { background: rgb(42 10 18 / 0.1); }
+footer { color: inherit; font-weight: 700; padding-block: 28px !important; }
+@media (max-width: 720px) { .cover { min-height: 82vh; } .cover::before { top: 8%; width: 92vw; right: -34vw; } .cover::after { top: 40%; right: 52vw; width: 34vw; } }

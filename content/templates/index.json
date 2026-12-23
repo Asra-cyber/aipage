@@ -1,0 +1,12 @@
+[
+  { "name": "showcase", "mode": "feishu", "label": "全部格式", "description": "把飞书文档支持的每种内容各写一遍，适合查写法。", "style": "" },
+  { "name": "minutes", "mode": "feishu", "label": "会议纪要", "description": "结论、待办和讨论过程。", "style": "" },
+  { "name": "design", "mode": "feishu", "label": "技术方案", "description": "背景、方案对比、流程图、排期和风险。", "style": "" },
+  { "name": "weekly", "mode": "feishu", "label": "项目周报", "description": "本周结论、数据、进展和需要的帮助。", "style": "" },
+  { "name": "article", "mode": "free", "label": "长文", "description": "观点、访谈和深度文章。", "style": "gazette" },
+  { "name": "report", "mode": "free", "label": "数据报告", "description": "关键数字、图表和明细表。", "style": "ledger" },
+  { "name": "proposal", "mode": "free", "label": "方案提案", "description": "问题、选项对比、计划和预算。", "style": "grid" },
+  { "name": "guide", "mode": "free", "label": "操作指南", "description": "步骤、注意事项和常见问题。", "style": "manual" },
+  { "name": "launch", "mode": "free", "label": "活动发布", "description": "活动、发布会和招募页面。", "style": "poster" },
+  { "name": "story", "mode": "free", "label": "叙事", "description": "产品故事、复盘和人物，按时间展开。", "style": "night" }
+]
