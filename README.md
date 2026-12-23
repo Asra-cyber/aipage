@@ -99,12 +99,7 @@ npm test            # 模拟的飞书服务按官方文档的限制校验每个�
 npm run typecheck
 ```
 
-发布新版本：
-
-```bash
-npm version patch          # 或 minor、major。修改版本号、提交并打上标签
-git push --follow-tags     # GitHub Actions 测试通过后创建 Release，并把命令行工具提交到 npm
-```
+提交信息用 `feat:`（新功能）、`fix:`（修复）、`docs:`、`ci:` 这样的前缀。推送到 main 后，会自动出现一个写好版本号和更新日志的发版 PR，合并它就会创建 Release 并发布到 npm。
 
 - `src/format/`：飞书文档格式的解析、检查和网页渲染，`markdown.ts` 负责和 Markdown 互相转换。配色在 `palettes.ts`，每套只写十来个参数，其余颜色自动推导，测试会检查对比度
 - `src/feishu/`：登录和开放接口，`publish.ts` 负责写成飞书文档，`connect.ts` 负责创建应用
