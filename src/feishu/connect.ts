@@ -36,8 +36,8 @@ interface Reply extends TokenResponse {
 const REGISTRATION = '/oauth/v1/app/registration'
 const TIMEOUT = 15_000
 
-/** 除了写文档的权限，还需要能修改应用自己的配置，用来自动登记回调地址 */
-const ADDONS = { preset: false, scopes: { tenant: ['application:application:patch'], user: DEFAULT_SCOPES } }
+/** 只申请用户身份的权限：以本人的身份写文档，应用自己不能访问任何内容 */
+const ADDONS = { preset: false, scopes: { user: DEFAULT_SCOPES } }
 
 /** 还在等待确认时，接口也会返回 HTTP 400，所以不看状态码 */
 async function post(url: string, params: Record<string, string>, headers: Record<string, string> = {}): Promise<Reply> {

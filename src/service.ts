@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseEnv, promisify } from 'node:util'
-import { isConfigured, loadConfig, saveCredentials } from './config.ts'
+import { isConfigured, isLocal, loadConfig, saveCredentials } from './config.ts'
 import { FeishuApp } from './feishu/app.ts'
 import { requestApp, waitForApp } from './feishu/connect.ts'
 import { esc } from './lib/html.ts'
@@ -97,7 +97,7 @@ function openBrowser(url: string) {
   else if (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) execFile('xdg-open', [url], () => {})
 }
 
-/** 创建飞书应用、开通权限并登记回调地址，只需要在飞书里点一次确认。返回是否新连接了应用 */
+/** 创建飞书应用并开通权限，只需要在飞书里点一次确认。返回是否新连接了应用 */
 async function connect(): Promise<boolean> {
   const config = loadConfig(parseEnv(readFileSync(ENV_FILE, 'utf8')))
   const app = new FeishuApp(config)
@@ -107,15 +107,19 @@ async function connect(): Promise<boolean> {
   if (fresh) {
     if (config.secretFromEnv) throw new Error(`${ENV_FILE} 里的飞书应用${current?.rejected ? '凭证不正确' : `还没有开通：${current?.missing.map((c) => c.name).join('、')}`}。修改后重试，或清空 FEISHU_APP_SECRET 自动创建`)
     const grant = await requestApp(config)
-    console.log(`\n在飞书里点一次确认，就会自动创建应用并开通权限：\n${grant.url}\n`)
+    // 说清楚用的是哪个应用，免得改到不想动的那个
+    console.log(config.appId
+      ? `\n将给已有的飞书应用 ${config.appId} 补上权限。想新建应用，按 Ctrl+C，清空 ${ENV_FILE} 里的 FEISHU_APP_ID 再运行。`
+      : '\n将创建一个新的飞书应用。')
+    console.log(`在打开的飞书页面上点一次确认：\n${grant.url}\n`)
     openBrowser(grant.url)
     saveCredentials(config, await waitForApp(config, grant))
     app.forget()
     console.log(`已连接飞书应用 ${config.appId}`)
   } else console.log(`飞书应用 ${config.appId} 已经连接`)
-  if ((fresh || !current.redirectReady) && !(await app.addRedirect(redirectUri))) {
-    const isRemote = !/^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(config.baseUrl)
-    console.log(isRemote ? `没能自动登记回调地址，请在 ${app.safetyUrl()} 添加重定向 URL：${redirectUri}` : '没能自动登记回调地址，登录时会改用在飞书里确认的方式，不影响使用')
+  // 本机使用不需要回调地址；给多人使用时飞书没有开放自动登记，只能手动添加
+  if (!isLocal(config) && !(await app.status(redirectUri)).redirectReady) {
+    console.log(`\n还差一步：打开 ${app.safetyUrl()}，把这个地址添加到「重定向 URL」：\n${redirectUri}`)
   }
   return fresh
 }

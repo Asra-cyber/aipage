@@ -40,8 +40,8 @@ interface Pending {
 export interface Viewer {
   owner: string
   user?: User
-  /** 已经连接了飞书应用，点登录会直接去授权 */
-  appReady: boolean
+  /** 点登录时，要在新标签页打开的飞书确认页。没有时直接跳转到授权页 */
+  confirm?: Step
 }
 
 const LOCAL_OWNER = 'local'
@@ -60,6 +60,7 @@ export class Auth {
   private readonly limiter: RateLimiter
   private readonly refreshing = new Map<string, Promise<string>>()
   private readonly devices = new Map<string, Pending>()
+  private byConfirm = false
 
   constructor(config: Config, store: Store, limiter: RateLimiter) {
     this.app = new FeishuApp(config)
@@ -72,10 +73,19 @@ export class Auth {
       async (app) => {
         saveCredentials(config, app)
         this.app.forget()
-        await this.app.addRedirect(this.redirectUri)
+        await this.checkRedirect()
       },
       async (token) => void (await this.adopt(token)),
     )
+    this.checkRedirect().catch(() => {})
+  }
+
+  /** 一键创建的应用没有登记回调地址，也不能通过接口登记，本机使用时改为在飞书里确认登录 */
+  private async checkRedirect(): Promise<boolean> {
+    if (!isConfigured(this.config)) return false
+    const { redirectReady } = await this.app.status(this.redirectUri)
+    this.byConfirm = this.local && !redirectReady
+    return redirectReady
   }
 
   get redirectUri() {
@@ -89,13 +99,12 @@ export class Auth {
 
   /**
    * 点了登录之后去哪里：
-   * 能直接授权时返回授权页；缺应用，或回调地址登记不上时，本机服务返回要在飞书里确认的步骤；
+   * 能直接授权时返回授权页；缺应用，或应用没有登记回调地址时，本机服务返回要在飞书里确认的步骤；
    * 对外服务返回 null，由页面提示管理员。设备授权容易被用来冒充他人登录，所以只在本机使用。
    */
   async enter(next: string): Promise<{ url: string; sealed: string } | { step: Step } | null> {
     if (await this.needsApp()) return canSetupInBrowser(this.config) ? { step: 'app' } : null
-    const { redirectReady } = await this.app.status(this.redirectUri)
-    if (redirectReady || (await this.app.addRedirect(this.redirectUri))) return this.begin(next)
+    if (await this.checkRedirect()) return this.begin(next)
     return this.local ? { step: 'login' } : null
   }
 
@@ -215,13 +224,13 @@ export class Auth {
 
   /** 数据库里只有会话的摘要，泄露后也无法直接登录 */
   viewer(session: string | undefined): Viewer | undefined {
-    const appReady = isConfigured(this.config)
     if (this.local) {
       const user = this.store.onlyUser()
-      return { owner: LOCAL_OWNER, appReady, ...(user && isConnected(user) ? { user } : {}) }
+      const confirm = !isConfigured(this.config) ? ('app' as const) : this.byConfirm ? ('login' as const) : undefined
+      return { owner: LOCAL_OWNER, ...(confirm ? { confirm } : {}), ...(user && isConnected(user) ? { user } : {}) }
     }
     const user = session ? this.store.sessionUser(digest(session, this.config.secret)) : undefined
-    return user && { owner: user.union_id, user, appReady }
+    return user && { owner: user.union_id, user }
   }
 
   logout(session: string | undefined) {

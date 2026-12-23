@@ -6,17 +6,28 @@ export interface Capability {
   anyOf: string[][]
 }
 
+/**
+ * 每项能力的第一组是细分权限：一键创建的应用只能申请这种，docx:document 这类大权限会被拒绝。
+ * 在开发者后台创建的应用可能已经开通了大权限，也认。
+ */
 export const CAPABILITIES: Capability[] = [
   { name: '保持登录', anyOf: [['offline_access']] },
-  { name: '创建和编辑飞书文档', anyOf: [['docx:document'], ['docx:document:create', 'docx:document:write_only', 'docx:document:readonly']] },
+  { name: '创建和编辑飞书文档', anyOf: [['docx:document:create', 'docx:document:write_only', 'docx:document:readonly'], ['docx:document']] },
   { name: '上传图片和附件', anyOf: [['docs:document.media:upload'], ['drive:drive']] },
   { name: '画板', anyOf: [['board:whiteboard:node:create']] },
-  { name: '电子表格', anyOf: [['sheets:spreadsheet'], ['drive:drive']] },
+  {
+    name: '电子表格',
+    anyOf: [
+      ['sheets:spreadsheet:create', 'sheets:spreadsheet:read', 'sheets:spreadsheet:write_only', 'sheets:spreadsheet.meta:read', 'sheets:spreadsheet.meta:write_only'],
+      ['sheets:spreadsheet'],
+      ['drive:drive'],
+    ],
+  },
   {
     name: '多维表格',
     anyOf: [
-      ['bitable:app'],
       ['base:field:read', 'base:field:create', 'base:field:update', 'base:field:delete', 'base:record:retrieve', 'base:record:create', 'base:record:delete'],
+      ['bitable:app'],
     ],
   },
   { name: '获取飞书文档链接', anyOf: [['drive:drive.metadata:readonly'], ['drive:drive']] },
@@ -86,26 +97,6 @@ export class FeishuApp {
 
   forget() {
     this.cached = undefined
-  }
-
-  /** 自动登记回调地址，登记后立即生效。应用没有修改自身配置的权限时返回 false */
-  async addRedirect(redirectUri: string): Promise<boolean> {
-    try {
-      const token = await this.tenantToken(this.config.appId, this.config.appSecret)
-      const res = await fetch(`${this.config.openBase}/open-apis/application/v7/applications/${this.config.appId}/config`, {
-        method: 'PATCH',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ security: { add: { redirect_urls: [redirectUri] }, allow_refresh_token: true } }),
-        signal: AbortSignal.timeout(TIMEOUT),
-      })
-      const body = (await res.json()) as { code: number; msg: string }
-      if (body.code) throw new Error(`${body.code} ${body.msg}`)
-      this.forget()
-      return (await this.status(redirectUri)).redirectReady
-    } catch (err) {
-      console.error('[login] 没能自动登记回调地址：', (err as Error).message)
-      return false
-    }
   }
 
   /** 在开发者后台直接定位到这些权限的链接 */

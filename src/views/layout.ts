@@ -89,12 +89,12 @@ export type Section = 'docs' | 'templates' | 'ai'
 
 const NAV: [Section, string, string][] = [['docs', '/', '文档'], ['templates', '/templates', '模板'], ['ai', '/ai', '接入 AI']]
 
-/** 还没有连接应用时，这一次点击就打开飞书的确认页，当前页面等待结果 */
-export const loginLink = ({ appReady }: Viewer, next: string, className: string): Raw => {
+/** 需要在飞书里确认时，这一次点击就打开确认页，当前页面等待结果 */
+export const loginLink = ({ confirm }: Viewer, next: string, className: string): Raw => {
   const login = `/auth/login?next=${encodeURIComponent(next)}`
-  return appReady
-    ? html`<a class="${className}" href="${login}">登录飞书</a>`
-    : html`<a class="${className}" href="/auth/connect/open" target="_blank" rel="noopener" data-connect="${login}">登录飞书</a>`
+  return confirm
+    ? html`<a class="${className}" href="/auth/connect/open?step=${confirm}" target="_blank" rel="noopener" data-connect="${login}">登录飞书</a>`
+    : html`<a class="${className}" href="${login}">登录飞书</a>`
 }
 
 export const siteHeader = (viewer: Viewer, current?: Section) => html`

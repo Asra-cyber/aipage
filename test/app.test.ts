@@ -132,8 +132,8 @@ describe('连接飞书应用', () => {
       await t.request('/setup', form({ app_id: 'cli_test', app_secret: 'secret' }))
       assert.equal(t.config.appSecret, '')
     }, {}, { BASE_URL: HOSTED, FEISHU_APP_SECRET: '' }))
-  it('只申请已开通的权限，并说明缺少什么；细分权限也认', async () => {
-    const scopes = [...DEFAULT_SCOPES.filter((s) => !/^(docx|board|bitable):/.test(s)), 'docx:document:create', 'docx:document:write_only', 'docx:document:readonly']
+  it('只申请已开通的权限，并说明缺少什么；已经开通的大权限也认', async () => {
+    const scopes = [...DEFAULT_SCOPES.filter((s) => !/^(docx|board|base|sheets):/.test(s)), 'docx:document', 'sheets:spreadsheet']
     await using(async (t) => {
       assert.match(await (await t.request('/login')).text(), /还没有开通这些权限：画板、多维表格。/)
       const asked = new URL((await t.request('/auth/login')).headers.get('location')!).searchParams.get('scope')!.split(' ')
@@ -142,21 +142,29 @@ describe('连接飞书应用', () => {
   })
   it('第一次登录直接去飞书创建应用，确认后就能授权', () =>
     using(async (t) => {
-      assert.match(await (await t.request('/')).text(), /href="\/auth\/connect\/open"[^>]*data-connect="\/auth\/login\?next=%2F"/)
+      assert.match(await (await t.request('/')).text(), /href="\/auth\/connect\/open\?step=app"[^>]*data-connect="\/auth\/login\?next=%2F"/)
       assert.match(await (await t.request('/auth/login?next=/ai')).text(), /id="waiting" data-next="\/auth\/login\?next=%2Fai"/)
       const url = new URL((await t.request('/auth/connect/open')).headers.get('location')!)
       assert.deepEqual([url.pathname, url.searchParams.get('name'), url.searchParams.get('clientID')], ['/page/launcher', 'aipage', null])
       const addons = JSON.parse(gunzipSync(Buffer.from(url.searchParams.get('addons')!, 'base64url')).toString())
-      assert.deepEqual(addons, { preset: false, scopes: { tenant: ['application:application:patch'], user: DEFAULT_SCOPES } })
+      assert.deepEqual(addons, { preset: false, scopes: { user: DEFAULT_SCOPES } })
       // 重复点击用同一个链接，不会创建多个应用
       assert.equal((await t.request('/auth/connect/open')).headers.get('location'), url.href)
       assert.equal(t.mock.registrations.length, 1)
       assert.equal((await settled(t)).state, 'ready')
       assert.deepEqual([t.config.appId, t.config.appSecret], ['cli_test', 'secret'])
-      assert.equal((await t.login('/ai')).headers.get('location'), '/ai')
+      // 一键创建的应用没有登记回调地址，点登录打开飞书的授权页
+      assert.match(await (await t.request('/')).text(), /href="\/auth\/connect\/open\?step=login"/)
+      assert.match(await (await t.request('/auth/login?next=/ai')).text(), /id="waiting" data-next="\/ai"/)
+      await t.request('/auth/connect/open?step=login')
+      assert.equal((await settled(t)).state, 'ready')
       assert.equal((await t.api('GET', '/me')).json.feishu.name, '示例用户')
       assert.doesNotMatch(await (await t.request('/')).text(), /data-connect/)
     }, { redirectReady: false }, { FEISHU_APP_ID: '', FEISHU_APP_SECRET: '' }))
+  it('只申请一键创建的应用支持的细分权限', () => {
+    // 飞书的确认页会把这些列为「不支持申请开通的权限」
+    for (const scope of ['docx:document', 'sheets:spreadsheet', 'bitable:app', 'drive:drive', 'application:application:patch']) assert.ok(!DEFAULT_SCOPES.includes(scope), scope)
+  })
   it('已经有 App ID 时更新原来的应用；取消后可以重新开始', () =>
     using(async (t) => {
       const url = new URL((await t.request('/auth/connect/open')).headers.get('location')!)
@@ -173,8 +181,8 @@ describe('连接飞书应用', () => {
       assert.match((await t.request('/auth/connect/open?step=login')).headers.get('location')!, /\/page\/cli/)
       assert.equal((await settled(t)).state, 'ready')
       assert.equal((await t.api('GET', '/me')).json.feishu.name, '示例用户')
-    }, { redirectReady: false, canPatch: false }))
-  it('部署脚本用的 connect 命令连接应用并登记回调地址', () =>
+    }, { redirectReady: false }))
+  it('部署脚本用的 connect 命令连接应用，说明用的是哪个应用', () =>
     using(async (t) => {
       const run = (command: string) =>
         promisify(execFile)(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, '../src/service.ts'), command], { env: { ...process.env, AIPAGE_HOME: join(t.home, 'installed'), AIPAGE_NO_BROWSER: '1' } })
@@ -183,14 +191,13 @@ describe('连接飞书应用', () => {
       const { openBase, accountsBase } = t.config
       appendFileSync(file, `FEISHU_OPEN_BASE=${openBase}\nFEISHU_ACCOUNTS_BASE=${accountsBase}\nFEISHU_INTERVAL_SCALE=0.01\n`)
       const { stdout } = await run('connect')
-      assert.match(stdout, /page\/launcher[\s\S]*已连接飞书应用 cli_test/)
-      assert.doesNotMatch(stdout, /没能自动登记/)
+      assert.match(stdout, /将创建一个新的飞书应用[\s\S]*page\/launcher[\s\S]*已连接飞书应用 cli_test/)
+      assert.doesNotMatch(stdout, /重定向 URL/)
       assert.equal(loadConfig(parseEnv(readFileSync(file, 'utf8'))).appSecret, 'secret')
       assert.match((await run('connect')).stdout, /飞书应用 cli_test 已经连接/)
     }, { redirectReady: false }))
-  it('回调地址没有登记时自动登记；对外服务登记不了时给出要添加的地址', async () => {
-    await using(async (t) => assert.equal((await t.login('/ai')).headers.get('location'), '/ai'), { redirectReady: false })
-    await using(async (t) => assert.match(await (await t.request('/auth/login')).text(), /先登记回调地址/), { redirectReady: false, canPatch: false }, { BASE_URL: HOSTED })
+  it('对外服务没有登记回调地址时，给出要添加的地址', async () => {
+    await using(async (t) => assert.match(await (await t.request('/auth/login')).text(), /先登记回调地址/), { redirectReady: false }, { BASE_URL: HOSTED })
   })
   it('令牌过期自动刷新；刷新失败时要求重新登录', () =>
     using(async (t) => {

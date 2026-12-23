@@ -1,5 +1,5 @@
 #!/bin/sh
-# 一键部署 aipage：安装网站和后台服务，创建飞书应用并开通权限。重复运行就是更新，文档和配置会保留。
+# 一键部署 aipage：安装网站和后台服务，在飞书里点一次确认就创建好应用并开通权限。重复运行就是更新，文档和配置会保留。
 #
 #   sh deploy.sh                 在项目目录里运行
 #   curl -fsSL https://raw.githubusercontent.com/Asra-cyber/aipage/main/deploy.sh | sh

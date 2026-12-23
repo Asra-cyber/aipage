@@ -54,11 +54,11 @@ export function loginPage(opts: LoginOptions): string {
 /** 等用户在飞书里点确认。应用建好后自动去授权，授权完自动回到原来的页面 */
 export function waitingPage(opts: { theme: Theme; next: string; step: Step; manual: boolean; existing: boolean }): string {
   const isApp = opts.step === 'app'
-  return panel({ theme: opts.theme, local: true, heading: '在飞书里点一下确认' }, html`
+  return panel({ theme: opts.theme, local: true, heading: isApp ? '在飞书里点一下确认' : '在飞书里授权登录' }, html`
 <div id="waiting" data-next="${isApp ? `/auth/login?next=${encodeURIComponent(opts.next)}` : opts.next}">
-  <p>${isApp ? (opts.existing ? '飞书会给你的应用补上写文档需要的权限。' : '第一次使用时，飞书会创建一个只属于你的应用，并开通写文档需要的权限。') : '确认后，aipage 就能以你的身份创建飞书文档。'}确认之后，这个页面会自动继续。</p>
+  <p>${isApp ? (opts.existing ? '飞书会给你的应用补上写文档需要的权限。' : '第一次使用时，飞书会创建一个只属于你的应用，并开通写文档需要的权限。') : '授权之后，aipage 就能以你的身份创建飞书文档。'}完成后，这个页面会自动继续。</p>
   <p class="waiting-state" role="status" id="waiting-state">等待确认</p>
-  <a class="button button-primary button-large" href="/auth/connect/open?step=${opts.step}" target="_blank" rel="noopener" id="waiting-open">打开飞书确认页</a>
+  <a class="button button-primary button-large" href="/auth/connect/open?step=${opts.step}" target="_blank" rel="noopener" id="waiting-open">${isApp ? '打开飞书确认页' : '去飞书授权'}</a>
 </div>
 ${isApp && opts.manual && html`<p class="muted">不能自动创建，或者想用已有的应用？<a href="/login?manual=1">手动填写</a></p>`}`)
 }
