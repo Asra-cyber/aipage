@@ -103,7 +103,7 @@ npm run typecheck
 
 ```bash
 npm version patch          # 或 minor、major。修改版本号、提交并打上标签
-git push --follow-tags     # GitHub Actions 测试通过后，发布到 npm 并创建 Release
+git push --follow-tags     # GitHub Actions 测试通过后创建 Release，并把命令行工具提交到 npm
 ```
 
 - `src/format/`：飞书文档格式的解析、检查和网页渲染，`markdown.ts` 负责和 Markdown 互相转换。配色在 `palettes.ts`，每套只写十来个参数，其余颜色自动推导，测试会检查对比度

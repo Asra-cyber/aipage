@@ -57,4 +57,8 @@ jobs:
           fi
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern aipage-cli.tgz
           npm install -g npm@11
-          npm publish ./aipage-cli.tgz --access public
+          # 可信发布只有「提交待审」的权限时，改为提交，由维护者在 npm 上批准后放出
+          npm publish ./aipage-cli.tgz --access public || {
+            npm stage publish ./aipage-cli.tgz --access public
+            echo "::notice::aipage-cli@$version 已提交，批准后发布：npm stage list aipage-cli，再 npm stage approve <ID>"
+          }
