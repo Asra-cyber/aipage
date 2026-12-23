@@ -70,8 +70,8 @@ export function setupPage(opts: PageOptions & { redirectUri: string; appId: stri
   if (!opts.formAllowed) {
     return panel({ ...opts, heading: '还没有连接飞书应用' }, html`
 <section class="setup">
-  <p>请管理员在服务器的项目目录运行下面的命令，在飞书里点一次确认，然后刷新本页：</p>
-  ${copyable('npm run service -- connect')}
+  <p>请管理员在服务器上运行下面的命令，在飞书里点一次确认，然后刷新本页：</p>
+  ${copyable('~/.aipage/service connect')}
   <p class="muted">也可以设置环境变量 <code>FEISHU_APP_ID</code> 和 <code>FEISHU_APP_SECRET</code>，重启服务。</p>
 </section>`)
   }

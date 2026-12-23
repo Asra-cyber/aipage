@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { type Context, Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { bearer, type Env, privateApi, publicApi } from './api.ts'
 import { Auth, LOGIN_SECONDS, safeNext, SESSION_SECONDS } from './auth.ts'
@@ -19,6 +20,7 @@ import { assembleFree } from './free/page.ts'
 import { STYLES, TEMPLATES, templateSource } from './free/presets.ts'
 import { extensionOf, fileResponse } from './lib/files.ts'
 import { Library } from './library.ts'
+import { MAX_FILE_BYTES } from './media.ts'
 import { VERSION } from './version.ts'
 import { detailPage } from './views/detail.ts'
 import { editPage } from './views/edit.ts'
@@ -100,8 +102,15 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     h.set('referrer-policy', 'same-origin')
   })
 
+  // 不登录就能访问的接口只收很小的请求，避免被人用超大的内容占满内存。需要登录的接口在确认身份后再放宽
+  const limit = (maxSize: number) => bodyLimit({ maxSize, onError: () => { throw new ApiError(413, 'TOO_LARGE', '请求内容过大') } })
+  const [small, normal, upload] = [limit(64 * 1024), limit(32 * 1024 * 1024), limit(MAX_FILE_BYTES + 1024)]
+  const needsLogin = (path: string) => path.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/')
+  app.use((c, next) => (needsLogin(c.req.path) ? next() : small(c, next)))
+
   app.onError((err, c) => {
     const isApi = c.req.path.startsWith('/api/')
+    if (err instanceof RangeError && err.message.includes('call stack')) err = new ApiError(400, 'INVALID_ARGUMENT', '内容嵌套得太深，无法处理')
     if (err instanceof ApiError) {
       return isApi ? c.json({ error: { code: err.code, message: err.message, hint: err.hint } }, err.status) : c.text(err.message, err.status)
     }
@@ -191,7 +200,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     const viewer = auth.viewer(bearer(c.req.header('authorization')) ?? getCookie(c, 'session'))
     if (!viewer) throw new AuthExpiredError('尚未登录或登录已过期')
     c.set('viewer', viewer)
-    await next()
+    await (/\/files$/.test(c.req.path) ? upload : normal)(c, next)
     if (!c.res.headers.has('cache-control')) c.res.headers.set('cache-control', 'private, no-store')
   })
   app.route('/api/v1', privateApi(config, store, library))

@@ -1,5 +1,7 @@
 # aipage
 
+[![CI](https://github.com/Asra-cyber/aipage/actions/workflows/ci.yml/badge.svg)](https://github.com/Asra-cyber/aipage/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/aipage-cli)](https://www.npmjs.com/package/aipage-cli) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 让 AI 写出和飞书文档一样的 HTML，写好后用开放接口转成飞书文档，转换过程不使用大模型。也可以关掉飞书文档模式，让 AI 自由排版。内置 7 套配色、6 种版式风格和 10 个模板。
 
 *Let AI write Feishu/Lark-style documents in plain HTML, preview them in the browser, and convert them into real Feishu Docs through the open API, with no LLM involved in the conversion.*
@@ -8,7 +10,7 @@
 
 > 这是个人项目，不是飞书官方产品，与飞书没有隶属关系。
 
-需要 Node.js 24 或更高版本。
+需要 Node.js 24 或更高版本。在 macOS 上开发和使用；自动测试也在 Linux 上运行，Windows 没有测试过。
 
 ## 一键部署
 
@@ -18,14 +20,16 @@ curl -fsSL https://raw.githubusercontent.com/Asra-cyber/aipage/main/deploy.sh | 
 
 脚本会装好网站和后台服务，然后打开飞书的确认页。点一次确认，就自动创建好飞书应用、开通需要的权限，接着授权登录就能用了。
 
-已经下载了代码时，在项目目录运行 `sh deploy.sh`，效果相同。重复运行就是更新，文档和配置会保留。写作和预览不需要登录；暂时不想连接飞书，加上 `AIPAGE_SKIP_FEISHU=1`，以后点网页上的「登录飞书」再连接。
+这条命令安装最新发布的版本。想用当前代码，在项目目录运行 `sh deploy.sh`。重复运行就是更新，文档和配置会保留。写作和预览不需要登录；暂时不想连接飞书，加上 `AIPAGE_SKIP_FEISHU=1`，以后点网页上的「登录飞书」再连接。
 
 服务安装在 `~/.aipage/`：`server.env` 是配置，`data/` 是数据，`server.log` 是日志，`app/` 是程序。
 
 ```bash
-npm run service -- status      # 还有 connect（连接飞书）、restart、logs、uninstall；卸载不会删除文档
-npm start                      # 不安装，在前台运行，默认 http://localhost:3000
+~/.aipage/service status       # 还有 connect（连接飞书）、restart、logs、uninstall
+npm start                      # 在项目目录里前台运行，默认 http://localhost:3000
 ```
+
+`uninstall` 只停掉后台服务，文档都还在。要彻底删除，再删掉 `~/.aipage` 目录。
 
 后台常驻目前只支持 macOS。其他系统上，脚本会完成安装和飞书连接，并给出启动命令，需要常驻时交给 systemd 等工具托管。
 
@@ -83,7 +87,9 @@ HTML 先解析成飞书文档的块结构，网页预览和转换都用这一份
 
 ## 部署给多人使用
 
-把 `BASE_URL` 设为 HTTPS 地址，`HOST` 设为 `0.0.0.0` 或放在反向代理之后。这时必须用飞书登录，每个人只能看到自己的文档。为了防止被别人抢先绑定，飞书应用只能在服务器上连接：运行 `npm run service -- connect`，或通过环境变量配置。还要在开发者后台做两件事：按提示添加重定向 URL；把可用范围改成需要的成员并发布，因为自动创建的应用默认只有创建者能用。数据都在 `DATA_DIR`，备份这个目录即可。应用按单进程设计，不要同时启动多个实例。
+把 `BASE_URL` 设为 HTTPS 地址，`HOST` 设为 `0.0.0.0` 或放在反向代理之后。这时必须用飞书登录，每个人只能看到自己的文档。为了防止被别人抢先绑定，飞书应用只能在服务器上连接：运行 `~/.aipage/service connect`，或通过环境变量配置。然后在开发者后台按提示添加重定向 URL，并确认应用的可用范围包含需要的成员。数据都在 `DATA_DIR`，备份这个目录即可。应用按单进程设计，不要同时启动多个实例。
+
+> 多人模式目前只在模拟的飞书环境里测试过，正式使用前请自己先验证。
 
 ## 开发
 
@@ -91,7 +97,13 @@ HTML 先解析成飞书文档的块结构，网页预览和转换都用这一份
 npm run dev         # 改动后自动重启
 npm test            # 模拟的飞书服务按官方文档的限制校验每个请求
 npm run typecheck
-npm publish dist/aipage-cli.tgz    # 构建后发布命令行工具
+```
+
+发布新版本：
+
+```bash
+npm version patch          # 或 minor、major。修改版本号、提交并打上标签
+git push --follow-tags     # GitHub Actions 测试通过后，发布到 npm 并创建 Release
 ```
 
 - `src/format/`：飞书文档格式的解析、检查和网页渲染，`markdown.ts` 负责和 Markdown 互相转换。配色在 `palettes.ts`，每套只写十来个参数，其余颜色自动推导，测试会检查对比度

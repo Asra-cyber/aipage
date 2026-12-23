@@ -79,6 +79,16 @@ describe('部署给多人使用', () => {
       }
       assert.equal((await t.request(`/d/${doc.id}/raw`)).status, 404)
     }, {}, env))
+  it('请求过大时直接拒绝，不登录能访问的接口限制更严', () =>
+    using(async (t) => {
+      assert.equal((await t.api('POST', '/auth/device/token', { device_code: 'x'.repeat(100_000) })).status, 413)
+      await t.login()
+      const { json: doc } = await t.api('POST', '/documents', { html: page('x'.repeat(200_000)) })
+      assert.ok(doc.id)
+      assert.equal((await t.api('POST', '/check', { html: 'x'.repeat(33 * 1024 * 1024) })).error.code, 'TOO_LARGE')
+      const deep = await t.api('POST', '/check', { html: page('<div>'.repeat(20_000)) })
+      assert.deepEqual([deep.status, deep.error.message], [400, '内容嵌套得太深，无法处理'])
+    }, {}, { BASE_URL: HOSTED }))
   it('退出后会话立即失效；state 不匹配时拒绝登录', () =>
     using(async (t) => {
       await t.login()
@@ -125,7 +135,7 @@ describe('连接飞书应用', () => {
   it('能从外部访问的服务不开放网页配置', () =>
     using(async (t) => {
       const text = await (await t.request('/login?manual=1')).text()
-      assert.ok(!text.includes('app_secret') && text.includes('npm run service -- connect'))
+      assert.ok(!text.includes('app_secret') && text.includes('~/.aipage/service connect'))
       assert.equal((await t.request('/auth/connect/open')).headers.get('location'), '/login')
       assert.equal((await t.request('/auth/connect/status')).status, 404)
       assert.equal(t.mock.registrations.length, 0)

@@ -1,5 +1,4 @@
 import { lookup } from 'node:dns/promises'
-import { readFile } from 'node:fs/promises'
 import { BlockList, isIP } from 'node:net'
 import sharp from 'sharp'
 import type { Media } from './feishu/publish.ts'
@@ -71,7 +70,6 @@ export async function downloadImage(href: string, allowPrivate: boolean): Promis
   throw new Error('图片地址的跳转次数过多')
 }
 
-export const readMedia = async (path: string): Promise<Uint8Array> => readFile(path)
 
 export function decodeDataUrl(url: string): Uint8Array {
   const [, base64, body = ''] = url.match(/^data:[^,]*?(;base64)?,(.*)$/s) ?? []

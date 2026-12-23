@@ -58,7 +58,7 @@ export function publicApi(config: Config, auth: Auth, version: string) {
   const api = new Hono()
   api.get('/health', (c) => c.json({ ok: true, service: 'aipage', version, local: auth.local, configured: isConfigured(config) }))
   api.post('/auth/device', (c) => {
-    if (!isConfigured(config)) throw new ApiError(409, 'NOT_CONFIGURED', '服务还没有连接飞书应用', '请管理员在服务器的项目目录运行 npm run service -- connect')
+    if (!isConfigured(config)) throw new ApiError(409, 'NOT_CONFIGURED', '服务还没有连接飞书应用', '请管理员在服务器上运行 ~/.aipage/service connect')
     return c.json(auth.beginDevice())
   })
   api.post('/auth/device/token', async (c) => {

@@ -1,4 +1,4 @@
-/** 安装和管理后台服务，以及连接飞书应用。安装由 deploy.sh 完成，日常用 npm run service -- <status|connect|restart|logs|uninstall>。后台常驻只支持 macOS（launchd） */
+/** 安装和管理后台服务，以及连接飞书应用。安装由 deploy.sh 完成，日常用 ~/.aipage/service <status|connect|restart|logs|uninstall>。后台常驻只支持 macOS（launchd） */
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -21,7 +21,7 @@ const PLIST = join(homedir(), 'Library/LaunchAgents', `${LABEL}.plist`)
 const DOMAIN = `gui/${process.getuid?.() ?? 0}`
 
 const PORT = process.env.PORT || '3780'
-const DEFAULT_ENV = `# 服务配置，修改后在项目目录运行 npm run service -- restart
+const DEFAULT_ENV = `# 服务配置，修改后运行 ${HOME}/service restart
 HOST=${process.env.HOST || '127.0.0.1'}
 PORT=${PORT}
 BASE_URL=${process.env.BASE_URL || `http://localhost:${PORT}`}
@@ -87,7 +87,7 @@ async function status() {
     process.exitCode = 1
     return
   }
-  console.log(`运行中 ${baseUrl()}（${info.version}）${info.configured ? '' : '\n还没有连接飞书应用。需要转成飞书文档时，运行 npm run service -- connect，或在网页上点「登录飞书」'}`)
+  console.log(`运行中 ${baseUrl()}（${info.version}）${info.configured ? '' : '\n还没有连接飞书应用。需要转成飞书文档时，在网页上点「登录飞书」'}`)
   console.log(`配置 ${ENV_FILE}\n日志 ${LOG_FILE}`)
 }
 
@@ -171,7 +171,7 @@ if (process.platform !== 'darwin' && !['init', 'connect', 'logs'].includes(proce
   console.error('后台服务只支持 macOS。其他系统请用 systemd 等工具托管 dist/server.js')
   process.exitCode = 1
 } else if (!command) {
-  console.error('用法：npm run service -- <status|connect|restart|logs|uninstall>')
+  console.error('用法：service <status|connect|restart|logs|uninstall>')
   process.exitCode = 2
 } else {
   await command().catch((err: Error) => {
