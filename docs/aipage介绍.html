@@ -21,7 +21,7 @@
   C -->|有问题| B
   C -->|通过| D[网页预览]
   D --> E[转成飞书文档]</whiteboard>
-<p>检查会指出第几行有问题、该怎么改，AI 照着修正即可。你也可以在网页的编辑器里自己动手：左边改源码，右边实时预览。</p>
+<p>检查会指出第几行有问题、该怎么改，AI 照着修正即可。你也可以在网页上自己改：左边用 Markdown 写，右边实时预览，需要时能切换到 HTML 源码。</p>
 
 <h1>写的时候就是飞书文档的样子</h1>
 <p>每种飞书文档内容都有对应的 HTML 标签。下面是一小段源码和它的效果：</p>
@@ -107,9 +107,8 @@
 <h1>开始使用</h1>
 <p>写作和预览不需要登录。以下步骤适用于 macOS，电脑上要有 Node.js 24 或更高版本。</p>
 <ol>
-  <li>在项目目录安装，装好后在后台运行，登录电脑时自动启动：
-    <pre lang="bash"><code>npm install
-npm run deploy</code></pre>
+  <li>运行一键部署脚本。装好后会打开飞书的确认页，点一次确认，应用和权限就都配好了：
+    <pre lang="bash"><code>curl -fsSL https://raw.githubusercontent.com/Asra-cyber/aipage/main/deploy.sh | sh</code></pre>
   </li>
   <li>浏览器打开 <code>http://localhost:3780</code>，选择写作方式和配色。</li>
   <li>安装给 AI 用的命令行工具：
@@ -118,7 +117,7 @@ npm run deploy</code></pre>
   <li>告诉 Claude Code、Cursor 这类 AI：“用 aipage 写一篇文档，先运行 aipage guide 看写作说明”，后面接上你的要求。</li>
 </ol>
 <p>只能聊天的 AI 也能用：在首页点「复制写作说明给 AI」，再把它写出的 HTML 粘贴到新建的文档里。</p>
-<p>第一次转成飞书文档前，要连接一个飞书应用。点网页右上角的「登录飞书」，按页面上的三步完成。</p>
+<p>部署时跳过了飞书也没关系，之后点网页右上角的「登录飞书」，会自动完成同样的步骤。</p>
 
 <h1>现在还做不到的</h1>
 <ul>

@@ -10,23 +10,24 @@
 
 需要 Node.js 24 或更高版本。
 
-## 安装到本机
+## 一键部署
 
 ```bash
-git clone https://github.com/Asra-cyber/aipage.git
-cd aipage
-npm install
-npm run deploy    # 安装为后台服务，登录系统时自动启动（macOS）
+curl -fsSL https://raw.githubusercontent.com/Asra-cyber/aipage/main/deploy.sh | sh
 ```
 
-打开 http://localhost:3780 就能用，写作和预览不需要登录。
+脚本会装好网站和后台服务，然后打开飞书的确认页。点一次确认，就自动创建好飞书应用、开通需要的权限、登记回调地址，接着授权登录就能用了。
 
-服务安装在 `~/.aipage/`：`server.env` 是配置，`data/` 是数据，`server.log` 是日志，`app/` 是程序。更新代码后再次运行 `npm run deploy`。
+已经下载了代码时，在项目目录运行 `sh deploy.sh`，效果相同。重复运行就是更新，文档和配置会保留。写作和预览不需要登录；暂时不想连接飞书，加上 `AIPAGE_SKIP_FEISHU=1`，以后点网页上的「登录飞书」再连接。
+
+服务安装在 `~/.aipage/`：`server.env` 是配置，`data/` 是数据，`server.log` 是日志，`app/` 是程序。
 
 ```bash
-npm run service -- status      # 还有 restart、logs、uninstall；卸载不会删除文档
-npm start                      # 不安装为后台服务，在前台运行，默认 http://localhost:3000
+npm run service -- status      # 还有 connect（连接飞书）、restart、logs、uninstall；卸载不会删除文档
+npm start                      # 不安装，在前台运行，默认 http://localhost:3000
 ```
+
+后台常驻目前只支持 macOS。其他系统上，脚本会完成安装和飞书连接，并给出启动命令，需要常驻时交给 systemd 等工具托管。
 
 ## 让 AI 来写
 
@@ -34,6 +35,8 @@ npm start                      # 不安装为后台服务，在前台运行，�
 
 - **飞书文档**：用飞书文档的格式写，可以转成飞书文档。可以选配色，写完也能随时换。
 - **自由排版**：AI 自己设计版面，可以指定一种风格。只保存为网页。
+
+写好之后可以在网页上改：飞书文档默认用 Markdown 编辑，右边实时预览，也可以切换到 HTML 源码。Markdown 表达不了的内容会保留 HTML 写法，来回切换不会丢失。
 
 能运行命令的 AI（Claude Code、Cursor 等）通过命令行使用，安装方法见网页上的「接入 AI」。只能聊天的 AI，点「复制写作说明给 AI」，再把它输出的 HTML 粘贴到新建的文档里。
 
@@ -67,38 +70,21 @@ HTML 先解析成飞书文档的块结构，网页预览和转换都用这一份
 
 再次转换会更新同一篇飞书文档：新内容全部写好后才删除旧内容，中途失败不会丢失原文。飞书文档被人改过时会先询问。更新会替换全文，原来的评论会丢失。
 
-## 连接飞书应用
+## 飞书应用和权限
 
-只有转成飞书文档时才需要。第一次点「登录飞书」会在网页上引导完成：
+部署脚本，或第一次点「登录飞书」时，会用飞书官方的一键创建应用功能完成下面这些事，只需要在飞书里点一次确认：
 
-1. 在[飞书开发者后台](https://open.feishu.cn/app)创建企业自建应用，或使用已有的应用。
-2. 「安全设置」里添加重定向 URL：`http://localhost:3780/auth/callback`（按实际地址替换）。
-3. 「权限管理」里开通下面的**用户身份**权限，可以用「批量导入」一次加完，然后发布版本：
+- 创建一个只有机器人基础能力的应用。`server.env` 里已经填了 `FEISHU_APP_ID` 时，改为给这个应用补上权限
+- 开通用户身份权限：`offline_access`、`docx:document`、`docs:document.media:upload`、`board:whiteboard:node:create`、`sheets:spreadsheet`、`bitable:app`、`drive:drive.metadata:readonly`
+- 开通应用身份权限 `application:application:patch`，只用来给这个应用自己登记回调地址
 
-   ```json
-   {
-     "scopes": {
-       "tenant": [],
-       "user": [
-         "offline_access",
-         "docx:document",
-         "docs:document.media:upload",
-         "board:whiteboard:node:create",
-         "sheets:spreadsheet",
-         "bitable:app",
-         "drive:drive.metadata:readonly"
-       ]
-     }
-   }
-   ```
+App Secret 加密保存在运行服务的电脑上。公司不允许应用修改自身配置时，本机使用会自动改用不需要回调地址的授权方式。
 
-4. 在网页上填写 App ID 和 App Secret（加密保存在本机），或写入环境变量，见 `.env.example`。
-
-登录时只申请应用已经开通的权限。没开通的会在登录页列出，用到对应内容的文档会在转换前提示。
+想用自己的应用，也可以在等待确认的页面点「手动填写」，或写入环境变量，见 `.env.example`。
 
 ## 部署给多人使用
 
-把 `BASE_URL` 设为 HTTPS 地址，`HOST` 设为 `0.0.0.0` 或放在反向代理之后。这时必须用飞书登录，每个人只能看到自己的文档，应用凭证只能通过环境变量配置。数据都在 `DATA_DIR`，备份这个目录即可。应用按单进程设计，不要同时启动多个实例。
+把 `BASE_URL` 设为 HTTPS 地址，`HOST` 设为 `0.0.0.0` 或放在反向代理之后。这时必须用飞书登录，每个人只能看到自己的文档。为了防止被别人抢先绑定，飞书应用只能在服务器上连接：运行 `npm run service -- connect`，或通过环境变量配置。自动创建的应用默认只有创建者能用，要在开发者后台把可用范围改成需要的成员并发布。数据都在 `DATA_DIR`，备份这个目录即可。应用按单进程设计，不要同时启动多个实例。
 
 ## 开发
 
@@ -108,8 +94,8 @@ npm test            # 模拟的飞书服务按官方文档的限制校验每个�
 npm run typecheck
 ```
 
-- `src/format/`：飞书文档格式的解析、检查和网页渲染。配色在 `palettes.ts`，每套只写十来个参数，其余颜色自动推导，测试会检查对比度
-- `src/feishu/`：登录和开放接口，`publish.ts` 负责写成飞书文档
+- `src/format/`：飞书文档格式的解析、检查和网页渲染，`markdown.ts` 负责和 Markdown 互相转换。配色在 `palettes.ts`，每套只写十来个参数，其余颜色自动推导，测试会检查对比度
+- `src/feishu/`：登录和开放接口，`publish.ts` 负责写成飞书文档，`connect.ts` 负责创建应用
 - `src/free/`：自由排版
 - `content/`：给 AI 的写作说明、风格和模板。改风格直接改 `content/styles/*.css`，新增后在 `index.json` 登记
 - `src/cli/`：命令行工具，只是服务的客户端

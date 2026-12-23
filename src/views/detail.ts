@@ -5,7 +5,7 @@ import type { Rendered } from '../format/render.ts'
 import type { Problem, TocItem } from '../format/types.ts'
 import { html, type Raw, raw } from '../lib/html.ts'
 import { formatWhen, modeLabel, spineOf } from './home.ts'
-import { icon, layout, mark, paletteMenu, PRODUCT, type Theme, themeButton } from './layout.ts'
+import { icon, layout, loginLink, mark, paletteMenu, PRODUCT, type Theme, themeButton } from './layout.ts'
 
 export interface DetailOptions {
   viewer: Viewer
@@ -82,7 +82,7 @@ function publishDialog({ doc, viewer }: DetailOptions): Raw {
   <h2 id="publish-title">转成飞书文档</h2>
   <section data-for="login">
     <p>登录飞书后，会在你的云空间里创建一篇飞书文档。</p>
-    <div class="dialog-actions"><a class="button button-primary" href="/login?next=${encodeURIComponent(`/d/${doc.id}/#publish`)}">登录飞书</a></div>
+    <div class="dialog-actions">${loginLink(viewer, `/d/${doc.id}/#publish`, 'button button-primary')}</div>
   </section>
   <section data-for="ready">
     <p>内容通过飞书开放接口逐项写入，不经过大模型，文字不会被改动。新文档只有你自己能看到。</p>

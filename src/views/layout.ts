@@ -89,16 +89,24 @@ export type Section = 'docs' | 'templates' | 'ai'
 
 const NAV: [Section, string, string][] = [['docs', '/', '文档'], ['templates', '/templates', '模板'], ['ai', '/ai', '接入 AI']]
 
-export const siteHeader = ({ user }: Viewer, current?: Section) => html`
+/** 还没有连接应用时，这一次点击就打开飞书的确认页，当前页面等待结果 */
+export const loginLink = ({ appReady }: Viewer, next: string, className: string): Raw => {
+  const login = `/auth/login?next=${encodeURIComponent(next)}`
+  return appReady
+    ? html`<a class="${className}" href="${login}">登录飞书</a>`
+    : html`<a class="${className}" href="/auth/connect/open" target="_blank" rel="noopener" data-connect="${login}">登录飞书</a>`
+}
+
+export const siteHeader = (viewer: Viewer, current?: Section) => html`
 <header class="site-header">
   <a class="brand" href="/">${mark}${PRODUCT}</a>
   <nav class="site-nav" aria-label="主导航">${NAV.map(([id, href, label]) => html`<a href="${href}" ${id === current && raw('aria-current="page"')}>${label}</a>`)}</nav>
   <div class="site-user">
     ${themeButton}
-    ${user
-      ? html`${user.avatar_url && html`<img src="${user.avatar_url}" alt="" width="26" height="26" referrerpolicy="no-referrer">`}
-    <span>${user.name}</span>
+    ${viewer.user
+      ? html`${viewer.user.avatar_url && html`<img src="${viewer.user.avatar_url}" alt="" width="26" height="26" referrerpolicy="no-referrer">`}
+    <span>${viewer.user.name}</span>
     <form method="post" action="/auth/logout"><button class="text-button">退出</button></form>`
-      : html`<a class="text-button" href="/login">登录飞书</a>`}
+      : loginLink(viewer, '/', 'text-button')}
   </div>
 </header>`

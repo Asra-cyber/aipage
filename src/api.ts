@@ -4,6 +4,7 @@ import { type Config, isConfigured } from './config.ts'
 import type { Doc, Settings, Store } from './db.ts'
 import { ApiError } from './errors.ts'
 import { exportHtml } from './export.ts'
+import { fromMarkdown, type MarkdownDoc, toMarkdown } from './format/markdown.ts'
 import { PALETTES } from './format/palettes.ts'
 import type { Mode } from './format/source.ts'
 import type { Problem } from './format/types.ts'
@@ -57,7 +58,7 @@ export function publicApi(config: Config, auth: Auth, version: string) {
   const api = new Hono()
   api.get('/health', (c) => c.json({ ok: true, service: 'aipage', version, local: auth.local, configured: isConfigured(config) }))
   api.post('/auth/device', (c) => {
-    if (!isConfigured(config)) throw new ApiError(409, 'NOT_CONFIGURED', '服务还没有连接飞书应用', `在浏览器打开 ${config.baseUrl}/login 完成配置`)
+    if (!isConfigured(config)) throw new ApiError(409, 'NOT_CONFIGURED', '服务还没有连接飞书应用', '请管理员在服务器的项目目录运行 npm run service -- connect')
     return c.json(auth.beginDevice())
   })
   api.post('/auth/device/token', async (c) => {
@@ -80,6 +81,17 @@ export function privateApi(config: Config, store: Store, library: Library) {
     if (typeof html !== 'string' || !html.trim()) throw new ApiError(400, 'INVALID_ARGUMENT', '缺少 HTML 内容')
     return { html, rest }
   }
+  /** 网页上用 Markdown 编辑时，edit 是改过的标题和正文，html 是改之前的原文 */
+  const edited = async (body: Promise<unknown>) => {
+    const { html, rest } = await htmlFrom(body)
+    const { title, markdown, parts } = (rest.edit ?? {}) as Partial<MarkdownDoc>
+    if (typeof markdown !== 'string') return { html, lines: undefined }
+    if (typeof title !== 'string' || !Array.isArray(parts) || !parts.every((p) => typeof p === 'string')) throw new ApiError(400, 'INVALID_ARGUMENT', 'edit 需要 title、markdown 和 parts')
+    return fromMarkdown(html, { title, markdown, parts })
+  }
+  /** 问题的行号换算成 Markdown 的行号；标题等不在正文里的问题没有行号 */
+  const located = (problems: Problem[], lines: number[] | undefined) =>
+    lines ? problems.map((p) => ({ ...p, lines: [...new Set(p.lines.map((n) => lines[n - 1] ?? 0).filter(Boolean))] })) : problems
   /** files 里带上已有文件的摘要，命令行据此只上传新增和改过的 */
   const saved = (doc: Doc, inspection: Inspection) => {
     const have = new Map(store.assets(doc.id).map((a) => [a.ref, a.file.split('.')[0]]))
@@ -133,6 +145,8 @@ export function privateApi(config: Config, store: Store, library: Library) {
     return c.json({ title, mode, ...(mode === 'free' ? { style } : { palette: style }), ...verdict(problems), files })
   })
 
+  api.post('/markdown', async (c) => c.json(toMarkdown((await htmlFrom(c.req.json())).html)))
+
   // ── 文档 ──
 
   api.get('/documents', (c) => {
@@ -159,9 +173,9 @@ export function privateApi(config: Config, store: Store, library: Library) {
   })
 
   api.put('/documents/:id', async (c) => {
-    const { html } = await htmlFrom(c.req.json())
+    const { html, lines } = await edited(c.req.json())
     const { doc, inspection } = await library.save(c.get('viewer'), html, { id: c.req.param('id') })
-    return c.json(saved(doc, inspection))
+    return c.json({ ...saved(doc, inspection), ...(lines ? { html } : {}) })
   })
 
   api.put('/documents/:id/palette', async (c) => {
@@ -172,11 +186,11 @@ export function privateApi(config: Config, store: Store, library: Library) {
 
   /** 编辑器边写边预览用，不影响已保存的内容 */
   api.put('/documents/:id/draft', async (c) => {
-    const { html } = await htmlFrom(c.req.json())
+    const { html, lines } = await edited(c.req.json())
     const doc = find(c.get('viewer'), c.req.param('id'))
     const inspection = library.setDraft(doc, html)
     const have = new Set(store.assets(doc.id).map((a) => a.ref))
-    return c.json({ title: inspection.title, mode: inspection.mode, ...verdict(inspection.problems), missing: inspection.files.filter((f) => !have.has(f)) })
+    return c.json({ title: inspection.title, mode: inspection.mode, ...verdict(located(inspection.problems, lines)), ...(lines ? { html } : {}), missing: inspection.files.filter((f) => !have.has(f)) })
   })
 
   api.delete('/documents/:id', async (c) => {

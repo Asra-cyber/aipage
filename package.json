@@ -1,6 +1,6 @@
 {
   "name": "aipage-server",
-  "version": "5.1.0",
+  "version": "6.0.0",
   "private": true,
   "license": "MIT",
   "description": "让 AI 写出和飞书文档一样的 HTML，并用开放接口转成飞书文档",
@@ -31,6 +31,7 @@
     "highlight.js": "^11.13.0",
     "hono": "^5.0.5",
     "katex": "^0.19.1",
+    "marked": "^18.4.4",
     "mermaid": "^12.4.1",
     "parse5": "^8.1.1",
     "sharp": "^0.35.6"

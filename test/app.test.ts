@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { parseEnv, promisify } from 'node:util'
+import { gunzipSync } from 'node:zlib'
 import { loadConfig } from '../src/config.ts'
 import { DEFAULT_SCOPES } from '../src/feishu/app.ts'
 import { FeishuHttp, RateLimiter } from '../src/feishu/http.ts'
@@ -15,6 +18,14 @@ const using = async (run: (t: T) => Promise<void>, options: MockOptions = {}, en
     await run(t)
   } finally {
     t.close()
+  }
+}
+/** 等后台的确认流程结束 */
+const settled = async (t: T) => {
+  for (;;) {
+    const status = await (await t.request('/auth/connect/status')).json() as { state: string; step?: string; error?: string }
+    if (status.state !== 'waiting') return status
+    await new Promise((r) => setTimeout(r, 20))
   }
 }
 const form = (fields: Record<string, string>) => ({ method: 'POST', body: new URLSearchParams(fields) })
@@ -99,7 +110,7 @@ describe('部署给多人使用', () => {
 describe('连接飞书应用', () => {
   it('校验通过后加密保存，重启后仍然有效，之后不能再改', () =>
     using(async (t) => {
-      const text = await (await t.request('/login')).text()
+      const text = await (await t.request('/login?manual=1')).text()
       assert.ok(text.includes('name="app_secret"') && text.includes(`${LOCAL}/auth/callback`))
       const wrong = await t.request('/setup', form({ app_id: 'cli_test', app_secret: 'nope' }))
       assert.match(await wrong.text(), /没有接受这组 App ID 和 App Secret/)
@@ -113,7 +124,11 @@ describe('连接飞书应用', () => {
     }, {}, { BASE_URL: LOCAL, FEISHU_APP_SECRET: '' }))
   it('能从外部访问的服务不开放网页配置', () =>
     using(async (t) => {
-      assert.ok(!(await (await t.request('/login')).text()).includes('app_secret'))
+      const text = await (await t.request('/login?manual=1')).text()
+      assert.ok(!text.includes('app_secret') && text.includes('npm run service -- connect'))
+      assert.equal((await t.request('/auth/connect/open')).headers.get('location'), '/login')
+      assert.equal((await t.request('/auth/connect/status')).status, 404)
+      assert.equal(t.mock.registrations.length, 0)
       await t.request('/setup', form({ app_id: 'cli_test', app_secret: 'secret' }))
       assert.equal(t.config.appSecret, '')
     }, {}, { BASE_URL: HOSTED, FEISHU_APP_SECRET: '' }))
@@ -123,10 +138,60 @@ describe('连接飞书应用', () => {
       assert.match(await (await t.request('/login')).text(), /还没有开通这些权限：画板、多维表格。/)
       const asked = new URL((await t.request('/auth/login')).headers.get('location')!).searchParams.get('scope')!.split(' ')
       assert.deepEqual(asked.toSorted(), scopes.toSorted())
-    }, { scopes })
+    }, { scopes }, { BASE_URL: HOSTED })
   })
-  it('重定向 URL 没有登记时先给出要添加的地址', () =>
-    using(async (t) => assert.match(await (await t.request('/login')).text(), /先登记回调地址/), { redirectReady: false }))
+  it('第一次登录直接去飞书创建应用，确认后就能授权', () =>
+    using(async (t) => {
+      assert.match(await (await t.request('/')).text(), /href="\/auth\/connect\/open"[^>]*data-connect="\/auth\/login\?next=%2F"/)
+      assert.match(await (await t.request('/auth/login?next=/ai')).text(), /id="waiting" data-next="\/auth\/login\?next=%2Fai"/)
+      const url = new URL((await t.request('/auth/connect/open')).headers.get('location')!)
+      assert.deepEqual([url.pathname, url.searchParams.get('name'), url.searchParams.get('clientID')], ['/page/launcher', 'aipage', null])
+      const addons = JSON.parse(gunzipSync(Buffer.from(url.searchParams.get('addons')!, 'base64url')).toString())
+      assert.deepEqual(addons, { preset: false, scopes: { tenant: ['application:application:patch'], user: DEFAULT_SCOPES } })
+      // 重复点击用同一个链接，不会创建多个应用
+      assert.equal((await t.request('/auth/connect/open')).headers.get('location'), url.href)
+      assert.equal(t.mock.registrations.length, 1)
+      assert.equal((await settled(t)).state, 'ready')
+      assert.deepEqual([t.config.appId, t.config.appSecret], ['cli_test', 'secret'])
+      assert.equal((await t.login('/ai')).headers.get('location'), '/ai')
+      assert.equal((await t.api('GET', '/me')).json.feishu.name, '示例用户')
+      assert.doesNotMatch(await (await t.request('/')).text(), /data-connect/)
+    }, { redirectReady: false }, { FEISHU_APP_ID: '', FEISHU_APP_SECRET: '' }))
+  it('已经有 App ID 时更新原来的应用；取消后可以重新开始', () =>
+    using(async (t) => {
+      const url = new URL((await t.request('/auth/connect/open')).headers.get('location')!)
+      assert.equal(url.searchParams.get('clientID'), 'cli_test')
+      assert.deepEqual(await settled(t), { step: 'app', state: 'failed', error: '你在飞书里取消了操作' })
+      assert.equal(t.config.appSecret, '')
+      await t.request('/auth/connect/open')
+      assert.equal(t.mock.registrations.length, 2)
+      assert.equal((await settled(t)).state, 'failed')
+    }, { confirm: 'no' }, { FEISHU_APP_SECRET: '' }))
+  it('本机登记不了回调地址时，改为在飞书里确认登录', () =>
+    using(async (t) => {
+      assert.match(await (await t.request('/auth/login?next=/ai')).text(), /id="waiting" data-next="\/ai"/)
+      assert.match((await t.request('/auth/connect/open?step=login')).headers.get('location')!, /\/page\/cli/)
+      assert.equal((await settled(t)).state, 'ready')
+      assert.equal((await t.api('GET', '/me')).json.feishu.name, '示例用户')
+    }, { redirectReady: false, canPatch: false }))
+  it('部署脚本用的 connect 命令连接应用并登记回调地址', () =>
+    using(async (t) => {
+      const run = (command: string) =>
+        promisify(execFile)(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, '../src/service.ts'), command], { env: { ...process.env, AIPAGE_HOME: join(t.home, 'installed'), AIPAGE_NO_BROWSER: '1' } })
+      await run('init')
+      const file = join(t.home, 'installed/server.env')
+      const { openBase, accountsBase } = t.config
+      appendFileSync(file, `FEISHU_OPEN_BASE=${openBase}\nFEISHU_ACCOUNTS_BASE=${accountsBase}\nFEISHU_INTERVAL_SCALE=0.01\n`)
+      const { stdout } = await run('connect')
+      assert.match(stdout, /page\/launcher[\s\S]*已连接飞书应用 cli_test/)
+      assert.doesNotMatch(stdout, /没能自动登记/)
+      assert.equal(loadConfig(parseEnv(readFileSync(file, 'utf8'))).appSecret, 'secret')
+      assert.match((await run('connect')).stdout, /飞书应用 cli_test 已经连接/)
+    }, { redirectReady: false }))
+  it('回调地址没有登记时自动登记；对外服务登记不了时给出要添加的地址', async () => {
+    await using(async (t) => assert.equal((await t.login('/ai')).headers.get('location'), '/ai'), { redirectReady: false })
+    await using(async (t) => assert.match(await (await t.request('/auth/login')).text(), /先登记回调地址/), { redirectReady: false, canPatch: false }, { BASE_URL: HOSTED })
+  })
   it('令牌过期自动刷新；刷新失败时要求重新登录', () =>
     using(async (t) => {
       await t.login()
@@ -164,6 +229,23 @@ describe('文档', () => {
       assert.deepEqual(json.missing, ['a.png'])
       assert.match(await (await t.request(`/d/${doc.id}/raw?draft=1`)).text(), /草稿/)
       assert.match(await (await t.request(`/d/${doc.id}/raw`)).text(), /已保存/)
+    }))
+  it('用 Markdown 编辑：只换标题和正文，问题定位到 Markdown 的行', () =>
+    using(async (t) => {
+      const html = page('<h1>一</h1><svg width="9"><rect/></svg>', '<title>旧</title><meta name="palette" content="iris">')
+      const { json: doc } = await t.api('POST', '/documents', { html })
+      const { json: text } = await t.api('POST', '/markdown', { html })
+      assert.deepEqual(text, { title: '旧', markdown: '# 一\n\n[[图 1]]', parts: ['<svg width="9"><rect/></svg>'] })
+      const edit = { ...text, title: '新', markdown: `${text.markdown}\n\n<marquee>x</marquee>` }
+      const { json: draft } = await t.api('PUT', `/documents/${doc.id}/draft`, { html, edit })
+      assert.deepEqual([draft.title, draft.ok, draft.problems[0].lines], ['新', false, [5]])
+      assert.equal((await t.api('GET', `/documents/${doc.id}/source`)).text, html)
+      const { json: done } = await t.api('PUT', `/documents/${doc.id}`, { html, edit: { ...edit, markdown: '改过\n\n[[图 1]]' } })
+      assert.match(done.html, /<title>新<\/title><meta name="palette" content="iris">[\s\S]*<p>改过<\/p>\n<svg width="9">/)
+      assert.equal((await t.api('GET', `/documents/${doc.id}/source`)).text, done.html)
+      assert.equal((await t.api('PUT', `/documents/${doc.id}`, { html, edit: { markdown: 'x' } })).status, 400)
+      const editor = await (await t.request(`/d/${doc.id}/edit`)).text()
+      assert.ok(editor.includes('data-view="md"') && editor.includes('&lt;p&gt;改过&lt;/p&gt;'))
     }))
   it('附件以下载方式提供，不能以本站身份执行脚本', () =>
     using(async (t) => {

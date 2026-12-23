@@ -24,7 +24,7 @@ import { detailPage } from './views/detail.ts'
 import { editPage } from './views/edit.ts'
 import { homePage } from './views/home.ts'
 import type { Theme } from './views/layout.ts'
-import { devicePage, loginPage, setupPage } from './views/login.ts'
+import { devicePage, loginPage, setupPage, waitingPage } from './views/login.ts'
 import { aiPage, templatesPage } from './views/pages.ts'
 
 const CSP = [
@@ -64,7 +64,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     return value === 'light' || value === 'dark' ? value : ''
   }
 
-  /** 没有可用的应用凭证时显示配置步骤，否则显示登录按钮 */
+  /** 登录页：对外服务的入口，以及登录出错时的说明。本机点登录会直接去飞书，不经过这里 */
   const showLogin = async (c: Context, status: 200 | 400, next: string, error?: string) => {
     const base = { theme: themeOf(c), error, redirectUri: auth.redirectUri, local: auth.local }
     const appStatus = isConfigured(config) ? await auth.app.status(auth.redirectUri) : null
@@ -123,12 +123,15 @@ export function createApp(config: Config, store: Store): Hono<Env> {
   app.get('/static/:file{[\\w-]+\\.\\w+}', (c) => fileResponse(join(PUBLIC_DIR, c.req.param('file')), c.req.raw))
 
   // ── 登录 ──
-  app.get('/login', (c) => showLogin(c, 200, safeNext(c.req.query('next'))))
+  app.get('/login', async (c) => {
+    const next = safeNext(c.req.query('next'))
+    const manual = c.req.query('manual') === '1' && canSetupInBrowser(config) && (await auth.needsApp())
+    return auth.local && !manual ? c.redirect(`/auth/login?next=${encodeURIComponent(next)}`) : showLogin(c, 200, next)
+  })
 
-  // 首次使用时在网页上填写应用凭证。凭证有效期间不能修改
+  // 不想自动创建应用时，手动填写凭证。凭证有效期间不能修改
   app.post('/setup', async (c) => {
-    const usable = isConfigured(config) && !(await auth.app.status(auth.redirectUri)).rejected
-    if (usable || !canSetupInBrowser(config)) return c.redirect('/login', 303)
+    if (!canSetupInBrowser(config) || !(await auth.needsApp())) return c.redirect('/login', 303)
     const form = await c.req.parseBody()
     const appId = String(form.app_id ?? '').trim()
     const appSecret = String(form.app_secret ?? '').trim()
@@ -140,17 +143,27 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     } catch (err) {
       return again((err as Error).message)
     }
-    saveCredentials(config, appId, appSecret)
+    saveCredentials(config, { appId, appSecret })
     auth.app.forget()
     return c.redirect('/login', 303)
   })
 
   app.get('/auth/login', async (c) => {
-    if (!isConfigured(config)) return c.redirect('/login')
-    const { url, sealed } = await auth.begin(c.req.query('next') ?? '/')
-    setCookie(c, 'login', sealed, { ...cookie, maxAge: LOGIN_SECONDS })
-    return c.redirect(url)
+    const next = safeNext(c.req.query('next'))
+    const entry = await auth.enter(next)
+    if (!entry) return showLogin(c, 200, next)
+    if ('step' in entry) return c.html(waitingPage({ theme: themeOf(c), next, step: entry.step, manual: canSetupInBrowser(config), existing: Boolean(config.appId) }))
+    setCookie(c, 'login', entry.sealed, { ...cookie, maxAge: LOGIN_SECONDS })
+    return c.redirect(entry.url)
   })
+
+  // 本机服务：打开飞书的确认页，同时在后台等待结果
+  app.get('/auth/connect/open', async (c) => {
+    const step = c.req.query('step') === 'login' ? 'login' : 'app'
+    if (!auth.local || (step === 'app' && config.secretFromEnv)) return c.redirect('/login')
+    return c.redirect(await auth.connect(step))
+  })
+  app.get('/auth/connect/status', (c) => (auth.local ? c.json(auth.connector.status(), 200, { 'cache-control': 'no-store' }) : c.notFound()))
 
   app.get('/auth/callback', async (c) => {
     const sealed = getCookie(c, 'login')
@@ -266,7 +279,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
 
   app.get('/d/:id/edit', (c) => {
     const doc = docOf(c)
-    return doc ? c.html(editPage({ doc, theme: themeOf(c) })) : c.redirect('/')
+    return doc ? c.html(editPage({ doc, theme: themeOf(c), view: getCookie(c, 'editor') === 'html' ? 'html' : 'md' })) : c.redirect('/')
   })
 
   /** 单独的网页，用于全屏查看和编辑时的预览 */

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Auth, Viewer } from './auth.ts'
-import { type Config, isConfigured } from './config.ts'
+import { canSetupInBrowser, type Config } from './config.ts'
 import type { Asset, Doc, Store } from './db.ts'
 import { ApiError } from './errors.ts'
 import { FeishuApi } from './feishu/api.ts'
@@ -202,7 +202,7 @@ export class Library {
     const status = await this.auth.app.status(this.auth.redirectUri)
     const lacking = status.missing.filter((c) => requiredCapabilities(cloud).includes(c.name))
     if (lacking.length) {
-      throw new ApiError(409, 'MISSING_PERMISSION', `飞书应用还没有开通：${lacking.map((c) => c.name).join('、')}`, `开通并发布后重新登录：${this.auth.app.permissionUrl(lacking)}`)
+      throw new ApiError(409, 'MISSING_PERMISSION', `飞书应用还没有开通：${lacking.map((c) => c.name).join('、')}`, canSetupInBrowser(this.config) ? `打开后在飞书里点一次确认，再重新登录：${this.config.baseUrl}/auth/connect/open` : `开通并发布后重新登录：${this.auth.app.permissionUrl(lacking)}`)
     }
 
     const api = new FeishuApi(this.auth.client(viewer.user.open_id))
@@ -214,8 +214,7 @@ export class Library {
   }
 
   private loginRequired() {
-    const hint = isConfigured(this.config) ? `在浏览器打开 ${this.config.baseUrl}/login 登录飞书` : `在浏览器打开 ${this.config.baseUrl}/login 连接飞书应用并登录`
-    return new ApiError(401, 'FEISHU_LOGIN_REQUIRED', '转成飞书文档需要先登录飞书', hint)
+    return new ApiError(401, 'FEISHU_LOGIN_REQUIRED', '转成飞书文档需要先登录飞书', `在浏览器打开 ${this.config.baseUrl}/login 登录飞书`)
   }
 
   /** 找到要更新的飞书文档。没有变化时返回 current；已被删除时返回 undefined，重新建一篇 */

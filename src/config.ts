@@ -9,11 +9,12 @@ export interface Config {
   /** 对外访问地址，用于拼接 OAuth 回调与校验请求来源 */
   baseUrl: string
   dataDir: string
-  /** 飞书应用凭证。为空时网页显示配置步骤 */
+  /** 飞书应用凭证。为空时，第一次登录会引导创建应用 */
   appId: string
   appSecret: string
   /** 密钥由环境变量指定，不能在网页上修改 */
   secretFromEnv: boolean
+  brand: Brand
   /** 开放平台 API 域名 */
   openBase: string
   /** 授权与令牌域名 */
@@ -25,23 +26,26 @@ export interface Config {
   intervalScale: number
 }
 
-const PLATFORMS = {
+export const PLATFORMS = {
   feishu: { open: 'https://open.feishu.cn', accounts: 'https://accounts.feishu.cn' },
   lark: { open: 'https://open.larksuite.com', accounts: 'https://accounts.larksuite.com' },
 } as const
 
+export type Brand = keyof typeof PLATFORMS
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const port = Number(env.PORT || 3000)
-  const platform = PLATFORMS[env.FEISHU_BRAND === 'lark' ? 'lark' : 'feishu']
   const dataDir = resolve(env.DATA_DIR || 'data')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   const secret = loadSecret(env.APP_SECRET_KEY, dataDir)
+  const app = loadApp(env, dataDir, secret)
+  const platform = PLATFORMS[app.brand]
   return {
     host: env.HOST || '127.0.0.1',
     port,
     baseUrl: (env.BASE_URL || `http://localhost:${port}`).replace(/\/+$/, ''),
     dataDir,
-    ...loadCredentials(env.FEISHU_APP_ID ?? '', env.FEISHU_APP_SECRET ?? '', dataDir, secret),
+    ...app,
     secretFromEnv: Boolean(env.FEISHU_APP_SECRET),
     openBase: (env.FEISHU_OPEN_BASE || platform.open).replace(/\/+$/, ''),
     accountsBase: (env.FEISHU_ACCOUNTS_BASE || platform.accounts).replace(/\/+$/, ''),
@@ -58,7 +62,7 @@ const isLoopback = (host: string) => ['127.0.0.1', 'localhost', '[::1]', '::1'].
 /** 只有这台电脑能访问的服务：不登录就能写作，飞书账号只在转成飞书文档时使用 */
 export const isLocal = (config: Config) => isLoopback(config.host) && isLoopback(new URL(config.baseUrl).hostname)
 
-/** 只有本机服务才开放网页配置，避免公网上的实例被别人抢先绑定应用 */
+/** 只有本机服务才能在网页上连接应用，避免公网上的实例被别人抢先绑定 */
 export const canSetupInBrowser = (config: Config) => !config.secretFromEnv && isLocal(config)
 
 /** 本机服务只接受用本机地址发来的请求，防止恶意网站把自己的域名解析到本机来读取内容 */
@@ -74,19 +78,22 @@ export function canonicalUrl(config: Config, url: URL): string | null {
 
 const credentialsFile = (dataDir: string) => join(dataDir, 'feishu-app.json')
 
-/** 环境变量优先；其次是在网页上填写并加密保存的凭证 */
-function loadCredentials(appId: string, appSecret: string, dataDir: string, key: Buffer) {
+/** 环境变量里有 App Secret 时以它为准，否则用连接应用时加密保存的凭证 */
+function loadApp(env: NodeJS.ProcessEnv, dataDir: string, key: Buffer): { appId: string; appSecret: string; brand: Brand } {
   const file = credentialsFile(dataDir)
-  if (appSecret || !existsSync(file)) return { appId, appSecret }
-  const saved = JSON.parse(readFileSync(file, 'utf8')) as { app_id: string; app_secret: string }
-  if (appId && appId !== saved.app_id) return { appId, appSecret }
-  return { appId: saved.app_id, appSecret: decrypt(saved.app_secret, key) ?? '' }
+  const { FEISHU_APP_ID: appId = '', FEISHU_APP_SECRET: appSecret = '' } = env
+  const saved = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { app_id: string; app_secret: string; brand?: Brand }) : undefined
+  const brand = env.FEISHU_BRAND ? (env.FEISHU_BRAND === 'lark' ? 'lark' : 'feishu') : (saved?.brand ?? 'feishu')
+  if (appSecret || !saved) return { appId, appSecret, brand }
+  return { appId: saved.app_id, appSecret: decrypt(saved.app_secret, key) ?? '', brand }
 }
 
-export function saveCredentials(config: Config, appId: string, appSecret: string) {
-  const content = { app_id: appId, app_secret: encrypt(appSecret, config.secret) }
+export function saveCredentials(config: Config, app: { appId: string; appSecret: string; brand?: Brand }) {
+  const { appId, appSecret, brand = config.brand } = app
+  const content = { app_id: appId, app_secret: encrypt(appSecret, config.secret), brand }
   writeFileSync(credentialsFile(config.dataDir), `${JSON.stringify(content, null, 2)}\n`, { mode: 0o600 })
   Object.assign(config, { appId, appSecret })
+  if (brand !== config.brand) Object.assign(config, { brand, openBase: PLATFORMS[brand].open, accountsBase: PLATFORMS[brand].accounts })
 }
 
 /** 未显式配置密钥时，首次启动生成一份并保存在数据目录（仅本用户可读） */

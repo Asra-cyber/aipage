@@ -27,6 +27,29 @@ async function api(method, path, body) {
   throw Object.assign(new Error(message ?? '请求失败，请稍后重试'), { code, hint })
 }
 
+// 第一次登录：飞书的确认页在新标签页打开，当前页面去等结果
+for (const link of $$('[data-connect]')) {
+  link.addEventListener('click', () => setTimeout(() => (location.href = link.dataset.connect), 100))
+}
+if ($('#waiting')) {
+  const say = (text, bad) => {
+    $('#waiting-state').textContent = text
+    $('#waiting-state').classList.toggle('is-bad', Boolean(bad))
+  }
+  $('#waiting-open').addEventListener('click', () => say('等待确认'))
+  ;(async () => {
+    for (;;) {
+      const { state, error } = await fetch('/auth/connect/status').then((r) => r.json()).catch(() => ({}))
+      if (state === 'ready') {
+        say('已确认，正在继续')
+        return location.replace($('#waiting').dataset.next)
+      }
+      if (state === 'failed') say(error, true)
+      await sleep(1500)
+    }
+  })()
+}
+
 const isTyping = (e) => e.target.closest('input, textarea, select, [contenteditable]')
 const showError = (err) => {
   const box = $('#page-error')

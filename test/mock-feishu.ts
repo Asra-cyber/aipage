@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 import { DEFAULT_SCOPES } from '../src/feishu/app.ts'
 
 export interface MockOptions {
@@ -9,6 +9,10 @@ export interface MockOptions {
   scopes?: string[]
   /** 重定向 URL 是否已登记 */
   redirectReady?: boolean
+  /** 应用能不能修改自己的配置，不能时无法自动登记重定向 URL */
+  canPatch?: boolean
+  /** 用户在飞书确认页上的选择，默认确认 */
+  confirm?: 'yes' | 'no' | 'never'
 }
 
 export const CLIENT = { id: 'cli_test', secret: 'secret' }
@@ -101,11 +105,22 @@ export function mockFeishu(options: MockOptions = {}) {
   const fail = (status: number, code: number, msg: string) => Response.json({ code, msg }, { status })
   const scopes = options.scopes ?? DEFAULT_SCOPES
   const TENANT_TOKEN = `t-${randomUUID()}`
+  let redirectReady = options.redirectReady !== false
+  const devices = new Map<string, { asked: number; scope: string }>()
+  const registrations: string[] = []
+  /** 第一次询问时还在等待，第二次给出结果 */
+  const decide = (code: string | undefined) => {
+    const device = devices.get(code ?? '')
+    const answer = (error: string) => Response.json({ error, error_description: error }, { status: 400 })
+    if (!device) return answer('expired_token')
+    if (!device.asked++ || options.confirm === 'never') return answer('authorization_pending')
+    return options.confirm === 'no' ? answer('access_denied') : null
+  }
 
   // ── 授权 ──
   app.get('/open-apis/authen/v1/authorize', (c) => {
     const q = c.req.query()
-    if (options.redirectReady === false) return c.html('错误码：20029 redirect_uri 请求不合法')
+    if (!redirectReady) return c.html('错误码：20029 redirect_uri 请求不合法')
     if (q.scope?.split(' ').some((s) => !scopes.includes(s))) return c.html('错误码：20027 应用未开通权限')
     const code = randomUUID()
     codes.set(code, { challenge: q.code_challenge ?? '', redirect: q.redirect_uri ?? '' })
@@ -120,6 +135,9 @@ export function mockFeishu(options: MockOptions = {}) {
       codes.delete(f.code ?? '')
       if (!grant || grant.redirect !== f.redirect_uri) return bad('授权码无效')
       if (createHash('sha256').update(f.code_verifier ?? '').digest('base64url') !== grant.challenge) return bad('PKCE 校验失败')
+    } else if (f.grant_type === 'urn:ietf:params:oauth:grant-type:device_code') {
+      const waiting = decide(f.device_code)
+      if (waiting) return waiting
     } else if (!refresh.delete(f.refresh_token ?? '')) {
       return bad('refresh_token 无效或已使用')
     }
@@ -127,6 +145,33 @@ export function mockFeishu(options: MockOptions = {}) {
     access.add(tokens.access_token)
     refresh.add(tokens.refresh_token)
     return c.json({ code: 0, ...tokens, expires_in: options.expiresIn ?? 7200, refresh_token_expires_in: 604800, token_type: 'Bearer' })
+  })
+  const deviceReply = (c: Context, path: string, scope: string) => {
+    const device_code = randomUUID()
+    devices.set(device_code, { asked: 0, scope })
+    return c.json({ device_code, user_code: 'ABCD', verification_uri: `http://feishu.test${path}`, verification_uri_complete: `http://feishu.test${path}?user_code=ABCD`, expires_in: 600, interval: 5 })
+  }
+  app.post('/oauth/v1/app/registration', async (c) => {
+    const f = (await c.req.parseBody()) as Record<string, string>
+    if (f.action === 'begin') {
+      check(f.archetype === 'PersonalAgent' && f.auth_method === 'client_secret', 1, '参数不正确')
+      registrations.push('begin')
+      return deviceReply(c, '/page/launcher', '')
+    }
+    return decide(f.device_code) ?? c.json({ client_id: CLIENT.id, client_secret: CLIENT.secret, user_info: { open_id: ME, tenant_brand: 'feishu' } })
+  })
+  app.post('/oauth/v1/device_authorization', async (c) => {
+    const f = (await c.req.parseBody()) as Record<string, string>
+    const basic = `Basic ${Buffer.from(`${CLIENT.id}:${CLIENT.secret}`).toString('base64')}`
+    if (c.req.header('authorization') !== basic || !f.scope?.split(' ').includes('offline_access')) return Response.json({ error: 'invalid_client' }, { status: 400 })
+    return deviceReply(c, '/page/cli', f.scope)
+  })
+  app.patch('/open-apis/application/v7/applications/:id/config', async (c) => {
+    if (c.req.header('authorization') !== `Bearer ${TENANT_TOKEN}`) return fail(401, 99991663, 'Invalid access token')
+    if (options.canPatch === false) return fail(400, 99991672, 'Access denied. One of the following scopes is required: [application:application:patch]')
+    const { security } = await c.req.json<{ security: { add: { redirect_urls: string[] } } }>()
+    redirectReady ||= security.add.redirect_urls.length > 0
+    return ok({})
   })
   app.post('/open-apis/auth/v3/tenant_access_token/internal', async (c) => {
     const { app_id, app_secret } = await c.req.json<{ app_id: string; app_secret: string }>()
@@ -425,7 +470,7 @@ export function mockFeishu(options: MockOptions = {}) {
   })
 
   return {
-    app, calls, throttleOnce, broken, docs, media, boards, sheets, bases,
+    app, registrations, calls, throttleOnce, broken, docs, media, boards, sheets, bases,
     /** 按阅读顺序列出文档里的块 */
     outline(id: string): MockBlock[] {
       const doc = docs.get(id)!

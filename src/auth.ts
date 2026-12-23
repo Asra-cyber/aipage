@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { type Config, isLocal } from './config.ts'
+import { canSetupInBrowser, type Config, isConfigured, isLocal, saveCredentials } from './config.ts'
 import type { Store, User } from './db.ts'
 import { FeishuApp } from './feishu/app.ts'
+import { Connector, type Step } from './feishu/connect.ts'
 import { AuthExpiredError, FeishuHttp, type RateLimiter } from './feishu/http.ts'
 import { decrypt, digest, encrypt, randomCode, randomToken, safeEqual } from './lib/crypto.ts'
 
@@ -12,7 +13,7 @@ const CLI_SESSION_SECONDS = 90 * 86400
 const MAX_PENDING = 100
 const REFRESH_AHEAD = 5 * 60_000
 
-interface TokenResponse {
+export interface TokenResponse {
   code?: number
   access_token?: string
   expires_in?: number
@@ -39,6 +40,8 @@ interface Pending {
 export interface Viewer {
   owner: string
   user?: User
+  /** 已经连接了飞书应用，点登录会直接去授权 */
+  appReady: boolean
 }
 
 const LOCAL_OWNER = 'local'
@@ -50,6 +53,7 @@ export const safeNext = (next: string | undefined) => (next && /^\/(?![/\\])/.te
 
 export class Auth {
   readonly app: FeishuApp
+  readonly connector: Connector
   readonly local: boolean
   private readonly config: Config
   private readonly store: Store
@@ -63,14 +67,45 @@ export class Auth {
     this.config = config
     this.store = store
     this.limiter = limiter
+    this.connector = new Connector(
+      config,
+      async (app) => {
+        saveCredentials(config, app)
+        this.app.forget()
+        await this.app.addRedirect(this.redirectUri)
+      },
+      async (token) => void (await this.adopt(token)),
+    )
   }
 
   get redirectUri() {
     return `${this.config.baseUrl}/auth/callback`
   }
 
+  /** 还没有可用的飞书应用。本机服务可以在网页上直接创建 */
+  async needsApp(): Promise<boolean> {
+    return !isConfigured(this.config) || (await this.app.status(this.redirectUri)).rejected
+  }
+
+  /**
+   * 点了登录之后去哪里：
+   * 能直接授权时返回授权页；缺应用，或回调地址登记不上时，本机服务返回要在飞书里确认的步骤；
+   * 对外服务返回 null，由页面提示管理员。设备授权容易被用来冒充他人登录，所以只在本机使用。
+   */
+  async enter(next: string): Promise<{ url: string; sealed: string } | { step: Step } | null> {
+    if (await this.needsApp()) return canSetupInBrowser(this.config) ? { step: 'app' } : null
+    const { redirectReady } = await this.app.status(this.redirectUri)
+    if (redirectReady || (await this.app.addRedirect(this.redirectUri))) return this.begin(next)
+    return this.local ? { step: 'login' } : null
+  }
+
+  /** 开始一次确认，返回要在飞书里打开的地址 */
+  async connect(step: Step): Promise<string> {
+    return this.connector.start(step, step === 'login' ? (await this.app.status(this.redirectUri)).scopes : [])
+  }
+
   /** 返回授权页地址，以及需要存入 Cookie 的登录凭据（加密） */
-  async begin(next: string): Promise<{ url: string; sealed: string }> {
+  private async begin(next: string): Promise<{ url: string; sealed: string }> {
     const { scopes } = await this.app.status(this.redirectUri)
     const attempt: LoginAttempt = {
       state: randomToken(24),
@@ -104,6 +139,12 @@ export class Auth {
       redirect_uri: this.redirectUri,
       code_verifier: attempt.verifier,
     })
+    const openId = await this.adopt(token)
+    return { ...(this.local ? {} : { session: this.openSession(openId, SESSION_SECONDS) }), next: attempt.next }
+  }
+
+  /** 保存授权得到的令牌。本机模式只保留一个账号 */
+  private async adopt(token: TokenResponse): Promise<string> {
     const http = new FeishuHttp(this.config.openBase, this.limiter, async () => token.access_token!)
     const info = await http.json<{ open_id: string; union_id?: string; name: string; avatar_thumb?: string }>(
       'GET',
@@ -117,11 +158,8 @@ export class Auth {
       ...this.seal(token),
     }
     this.store.saveUser(user)
-    if (this.local) {
-      this.store.deleteUsers(user.open_id)
-      return { next: attempt.next }
-    }
-    return { session: this.openSession(info.open_id, SESSION_SECONDS), next: attempt.next }
+    if (this.local) this.store.deleteUsers(user.open_id)
+    return user.open_id
   }
 
   private openSession(openId: string, seconds: number): string {
@@ -177,12 +215,13 @@ export class Auth {
 
   /** 数据库里只有会话的摘要，泄露后也无法直接登录 */
   viewer(session: string | undefined): Viewer | undefined {
+    const appReady = isConfigured(this.config)
     if (this.local) {
       const user = this.store.onlyUser()
-      return { owner: LOCAL_OWNER, ...(user && isConnected(user) ? { user } : {}) }
+      return { owner: LOCAL_OWNER, appReady, ...(user && isConnected(user) ? { user } : {}) }
     }
     const user = session ? this.store.sessionUser(digest(session, this.config.secret)) : undefined
-    return user && { owner: user.union_id, user }
+    return user && { owner: user.union_id, user, appReady }
   }
 
   logout(session: string | undefined) {

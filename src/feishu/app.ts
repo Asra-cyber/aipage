@@ -88,6 +88,26 @@ export class FeishuApp {
     this.cached = undefined
   }
 
+  /** 自动登记回调地址，登记后立即生效。应用没有修改自身配置的权限时返回 false */
+  async addRedirect(redirectUri: string): Promise<boolean> {
+    try {
+      const token = await this.tenantToken(this.config.appId, this.config.appSecret)
+      const res = await fetch(`${this.config.openBase}/open-apis/application/v7/applications/${this.config.appId}/config`, {
+        method: 'PATCH',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ security: { add: { redirect_urls: [redirectUri] }, allow_refresh_token: true } }),
+        signal: AbortSignal.timeout(TIMEOUT),
+      })
+      const body = (await res.json()) as { code: number; msg: string }
+      if (body.code) throw new Error(`${body.code} ${body.msg}`)
+      this.forget()
+      return (await this.status(redirectUri)).redirectReady
+    } catch (err) {
+      console.error('[login] 没能自动登记回调地址：', (err as Error).message)
+      return false
+    }
+  }
+
   /** 在开发者后台直接定位到这些权限的链接 */
   permissionUrl(missing: Capability[]): string {
     const scopes = missing.flatMap((c) => c.anyOf[0]!).join(',')
