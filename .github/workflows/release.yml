@@ -1,43 +1,60 @@
 name: Release
 
-# 推送 v1.2.3 这样的标签时：测试、发布命令行工具到 npm、创建 GitHub Release
+# 推送 v1.2.3 这样的标签时：测试并创建 GitHub Release，然后把命令行工具发布到 npm
 on:
   push:
     tags: ['v*']
 
 permissions:
-  contents: write # 创建 Release
-  id-token: write # npm 可信发布，不需要保存 npm 令牌
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write # 创建 Release
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
       - name: 核对标签和版本号
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - name: 打包
+      - name: 打包网站和命令行工具
         run: |
           npm pack --pack-destination "$RUNNER_TEMP"
           mv "$RUNNER_TEMP"/aipage-server-*.tgz aipage-server.tgz
-      - name: 发布到 npm
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          if npm view "aipage-cli@$version" version 2>/dev/null | grep -q .; then
-            echo "aipage-cli@$version 已经发布过，跳过"
-          else
-            npm install -g npm@11
-            npm publish dist/aipage-cli.tgz --access public
-          fi
       - name: 创建 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" aipage-server.tgz dist/aipage-cli.tgz --verify-tag --generate-notes
+
+  # 和上一步分开：npm 发布失败不影响 Release，可以单独重跑
+  npm:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write # npm 可信发布，用 GitHub 的身份证明，不需要保存 npm 令牌
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: 发布 Release 里的安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if npm view "aipage-cli@$version" version 2>/dev/null | grep -q .; then
+            echo "aipage-cli@$version 已经发布过，跳过"
+            exit 0
+          fi
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern aipage-cli.tgz
+          npm install -g npm@11
+          npm publish ./aipage-cli.tgz --access public
