@@ -78,7 +78,7 @@ export class Client {
         body: body === undefined ? undefined : binary ? (body as Uint8Array<ArrayBuffer>) : JSON.stringify(body),
       })
     } catch {
-      throw new CliError('SERVICE_UNAVAILABLE', `连接不上服务 ${this.url}`, '确认服务已经启动；服务在其他地址时运行 aipage login --url <地址>')
+      throw new CliError('SERVICE_UNAVAILABLE', `连接不上服务 ${this.url}`, '确认网站已经启动，还没有部署时见 https://github.com/Asra-cyber/aipage；网站在其他地址时运行 aipage login --url <地址>')
     }
   }
 

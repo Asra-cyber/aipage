@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
+import { promisify } from 'node:util'
+import { CLI_PACKAGE } from '../src/export.ts'
 import { page, setup } from './helpers.ts'
+
+describe('npm 包', () => {
+  it('包名是 aipage-cli，命令是 aipage，只会发布到公开的 npm 源', async () => {
+    const { stdout } = await promisify(execFile)('tar', ['-xzOf', CLI_PACKAGE, 'package/package.json'])
+    const manifest = JSON.parse(stdout)
+    assert.deepEqual([manifest.name, manifest.bin, manifest.license], ['aipage-cli', { aipage: 'dist/cli/index.js' }, 'MIT'])
+    assert.equal(manifest.publishConfig.registry, 'https://registry.npmjs.org/')
+    assert.equal(manifest.dependencies, undefined)
+  })
+})
 
 describe('命令行', () => {
   let t: Awaited<ReturnType<typeof setup>>

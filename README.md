@@ -49,7 +49,7 @@ aipage publish page.html      # 转成飞书文档
 aipage export page.html -o 成品.html
 ```
 
-`aipage --help` 查看全部命令、输出格式和退出码。
+`aipage --help` 查看全部命令、输出格式和退出码。命令行工具从「接入 AI」页面给出的地址安装，版本和网站一致；也发布在 npm 上，包名是 `aipage-cli`。
 
 ## 转成飞书文档
 
@@ -92,6 +92,7 @@ App Secret 加密保存在运行服务的电脑上。公司不允许应用修改
 npm run dev         # 改动后自动重启
 npm test            # 模拟的飞书服务按官方文档的限制校验每个请求
 npm run typecheck
+npm publish dist/aipage-cli.tgz    # 构建后发布命令行工具
 ```
 
 - `src/format/`：飞书文档格式的解析、检查和网页渲染，`markdown.ts` 负责和 Markdown 互相转换。配色在 `palettes.ts`，每套只写十来个参数，其余颜色自动推导，测试会检查对比度
