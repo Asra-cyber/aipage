@@ -33,7 +33,6 @@ jobs:
 
   # 命令行工具支持更低的 Node 版本，单独确认能安装和运行
   cli:
-    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
