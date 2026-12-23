@@ -16,6 +16,7 @@ import { fileNameOf, isLocalRef, type Mode, readSource, setMeta } from './format
 import { countWords, documentText, tocOf } from './format/text.ts'
 import type { CloudDoc, Local, Problem, TocItem } from './format/types.ts'
 import { assembleFree, freeText, inspectFree } from './free/page.ts'
+import { sampleDocs, SAMPLES_DIR } from './free/presets.ts'
 import { randomCode } from './lib/crypto.ts'
 import { extensionOf, mimeOf } from './lib/files.ts'
 import { decodeDataUrl, downloadImage, imageSize, MAX_FILE_BYTES, MAX_IMAGE_BYTES, prepareImage } from './media.ts'
@@ -93,6 +94,28 @@ export class Library {
     const id = randomCode(12)
     this.store.insertDoc({ id, owner: viewer.owner, source_key: target.key ?? '', ...content, created_at: now, updated_at: now })
     return { doc: this.store.doc(viewer.owner, id)!, inspection }
+  }
+
+  private readonly welcomes = new Map<string, Promise<void>>()
+
+  /** 第一次使用时放入示例文档，创建时间就是这一刻（多人使用时即首次登录）。删掉后不会再出现。同时到达的请求等同一次完成 */
+  welcome(viewer: Viewer): Promise<void> {
+    let job = this.welcomes.get(viewer.owner)
+    if (!job) {
+      job = this.addSamples(viewer).catch((err: Error) => console.error('[samples] 没能放入示例文档：', err.message))
+      this.welcomes.set(viewer.owner, job)
+    }
+    return job
+  }
+
+  private async addSamples(viewer: Viewer) {
+    if (!this.config.samples || !this.store.firstVisit(viewer.owner) || this.store.docs(viewer.owner).length) return
+    for (const [i, html] of sampleDocs().entries()) {
+      const { doc, inspection } = await this.save(viewer, html)
+      for (const ref of inspection.files) await this.saveAsset(doc, ref, await readFile(join(SAMPLES_DIR, ref)))
+      // 保证先后顺序：后面的排在前面
+      this.store.updateDoc(doc.id, { updated_at: doc.updated_at + i })
+    }
   }
 
   /** 只有图会把配色带进飞书文档；没有图时换配色不算内容修改，不提示重新同步 */

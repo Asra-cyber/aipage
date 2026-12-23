@@ -81,6 +81,9 @@ CREATE TABLE IF NOT EXISTS settings (
   style TEXT NOT NULL,
   palette TEXT NOT NULL DEFAULT ''
 ) STRICT;
+CREATE TABLE IF NOT EXISTS visitors (
+  owner TEXT PRIMARY KEY
+) STRICT;
 CREATE TABLE IF NOT EXISTS documents (
   id TEXT PRIMARY KEY,
   owner TEXT NOT NULL,
@@ -168,6 +171,11 @@ export class Store {
 
   deleteSession(id: string) {
     this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
+  }
+
+  /** 记下来过的用户，只有第一次返回 true */
+  firstVisit(owner: string): boolean {
+    return this.db.prepare('INSERT OR IGNORE INTO visitors (owner) VALUES (?)').run(owner).changes > 0
   }
 
   settings(owner: string): Settings {

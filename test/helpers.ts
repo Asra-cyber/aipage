@@ -38,7 +38,7 @@ export async function setup(options: MockOptions = {}, env: Record<string, strin
   const base = env.BASE_URL ?? `http://localhost:${platform.port}`
   const config = loadConfig({
     BASE_URL: base, DATA_DIR: join(home, 'data'), FEISHU_APP_ID: CLIENT.id, FEISHU_APP_SECRET: CLIENT.secret,
-    FEISHU_OPEN_BASE: `http://127.0.0.1:${feishu.port}`, FEISHU_ACCOUNTS_BASE: `http://127.0.0.1:${feishu.port}`, FEISHU_INTERVAL_SCALE: '0.01', ...env,
+    FEISHU_OPEN_BASE: `http://127.0.0.1:${feishu.port}`, FEISHU_ACCOUNTS_BASE: `http://127.0.0.1:${feishu.port}`, FEISHU_INTERVAL_SCALE: '0.01', SAMPLE_DOCS: 'off', ...env,
   })
   const store = new Store(join(config.dataDir, 'library.db'))
   app = createApp(config, store)

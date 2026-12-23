@@ -200,6 +200,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     const viewer = auth.viewer(bearer(c.req.header('authorization')) ?? getCookie(c, 'session'))
     if (!viewer) throw new AuthExpiredError('尚未登录或登录已过期')
     c.set('viewer', viewer)
+    await library.welcome(viewer)
     await (/\/files$/.test(c.req.path) ? upload : normal)(c, next)
     if (!c.res.headers.has('cache-control')) c.res.headers.set('cache-control', 'private, no-store')
   })
@@ -220,6 +221,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
       return c.redirect(pathname === '/' ? '/login' : `/login?next=${encodeURIComponent(pathname + search)}`)
     }
     c.set('viewer', viewer)
+    await library.welcome(viewer)
     await next()
     if (!c.res.headers.has('cache-control')) c.res.headers.set('cache-control', 'private, no-cache')
   })

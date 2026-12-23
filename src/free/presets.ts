@@ -40,3 +40,10 @@ export function templateSource(template: Template, look = template.style): strin
   return look ? setMeta(source, template.mode === 'free' ? 'style' : 'palette', look) : source
 }
 
+export const SAMPLES_DIR = join(CONTENT_DIR, 'samples')
+
+/** 第一次打开时的示例：一篇自由排版，一篇飞书文档。最后一篇显示在最前面 */
+export const sampleDocs = (): string[] => {
+  const story = TEMPLATES.find((t) => t.name === 'story')!
+  return [templateSource(story, story.style), readFileSync(join(SAMPLES_DIR, 'intro.html'), 'utf8')]
+}

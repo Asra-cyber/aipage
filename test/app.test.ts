@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { parseEnv, promisify } from 'node:util'
 import { gunzipSync } from 'node:zlib'
+import { createApp } from '../src/app.ts'
 import { loadConfig } from '../src/config.ts'
 import { DEFAULT_SCOPES } from '../src/feishu/app.ts'
 import { FeishuHttp, RateLimiter } from '../src/feishu/http.ts'
@@ -218,6 +219,41 @@ describe('连接飞书应用', () => {
       const again = await t.publish(doc.id, { as_new: true })
       assert.match(again.json.cloud?.error ?? again.error.message, /登录/)
     }, { expiresIn: 1 }))
+})
+
+describe('示例文档', () => {
+  const titles = async (t: T) => (await t.api('GET', '/documents')).json.documents.map((d: { title: string }) => d.title)
+  it('第一次打开时放入两篇，图片齐全；删掉后不再出现', () =>
+    using(async (t) => {
+      // 首页和接口同时到达也只放一次
+      const [home] = await Promise.all([t.request('/'), t.api('GET', '/me')])
+      assert.match(await home.text(), /AI 写文档，一键转进飞书[\s\S]*离线地图诞生记/)
+      const { documents } = (await t.api('GET', '/documents')).json
+      assert.deepEqual(documents.map((d: { mode: string }) => d.mode), ['feishu', 'free'])
+      for (const { id } of documents) {
+        const { json } = await t.api('GET', `/documents/${id}`)
+        assert.ok(json.ok && json.files.every((f: { hash: string | null }) => f.hash), json.title)
+        await t.api('DELETE', `/documents/${id}`)
+      }
+      assert.deepEqual(await titles(t), [])
+      const again = createApp(t.config, t.store)
+      assert.doesNotMatch(await (await again.request(t.base, { headers: { host: new URL(t.base).host } })).text(), /离线地图诞生记/)
+    }, {}, { SAMPLE_DOCS: 'on' }))
+  it('已经有文档的用户升级后不会多出来；多人使用时每人各有一份', async () => {
+    await using(async (t) => {
+      const viewer = { owner: 'local' }
+      t.store.insertDoc({ id: 'mine', owner: viewer.owner, source_key: '', html: page('<p>x</p>'), mode: 'feishu', style: '', title: '我的', excerpt: '', word_count: 1, created_at: 1, updated_at: 1 })
+      assert.deepEqual(await titles(t), ['我的'])
+    }, {}, { SAMPLE_DOCS: 'on' })
+    await using(async (t) => {
+      const before = Date.now()
+      await t.login()
+      const { documents } = (await t.api('GET', '/documents')).json
+      assert.equal(documents.length, 2)
+      // 创建时间是首次登录的时间
+      for (const d of documents) assert.ok(Date.parse(d.created_at) >= before && Date.parse(d.created_at) <= Date.now(), d.created_at)
+    }, {}, { SAMPLE_DOCS: 'on', BASE_URL: HOSTED })
+  })
 })
 
 describe('文档', () => {

@@ -22,6 +22,8 @@ export interface Config {
   /** 32 字节密钥：加密令牌、派生会话摘要 */
   secret: Buffer
   timeZone: string
+  /** 用户第一次打开时放入示例文档 */
+  samples: boolean
   /** 飞书接口调用间隔的倍数，正常为 1，测试时调小 */
   intervalScale: number
 }
@@ -51,6 +53,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     accountsBase: (env.FEISHU_ACCOUNTS_BASE || platform.accounts).replace(/\/+$/, ''),
     secret,
     timeZone: env.TIME_ZONE || 'Asia/Shanghai',
+    samples: env.SAMPLE_DOCS !== 'off',
     intervalScale: Number(env.FEISHU_INTERVAL_SCALE ?? 1),
   }
 }

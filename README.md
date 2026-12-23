@@ -6,7 +6,7 @@
 
 *Let AI write Feishu/Lark-style documents in plain HTML, preview them in the browser, and convert them into real Feishu Docs through the open API, with no LLM involved in the conversion.*
 
-![首页：左边是飞书文档，右边是自由排版](docs/images/首页.webp)
+![首页：左边是飞书文档，右边是自由排版](content/samples/images/home.webp)
 
 > 这是个人项目，不是飞书官方产品，与飞书没有隶属关系。
 
@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/Asra-cyber/aipage/main/deploy.sh | 
 
 脚本会装好网站和后台服务，然后打开飞书的确认页。点一次确认，就自动创建好飞书应用、开通需要的权限，接着授权登录就能用了。
 
-这条命令安装最新发布的版本。想用当前代码，在项目目录运行 `sh deploy.sh`。重复运行就是更新，文档和配置会保留。写作和预览不需要登录；暂时不想连接飞书，加上 `AIPAGE_SKIP_FEISHU=1`，以后点网页上的「登录飞书」再连接。
+这条命令安装最新发布的版本。想用当前代码，在项目目录运行 `sh deploy.sh`。重复运行就是更新，文档和配置会保留。第一次打开时有两篇示例文档，不需要可以删掉。写作和预览不需要登录；暂时不想连接飞书，加上 `AIPAGE_SKIP_FEISHU=1`，以后点网页上的「登录飞书」再连接。
 
 服务安装在 `~/.aipage/`：`server.env` 是配置，`data/` 是数据，`server.log` 是日志，`app/` 是程序。
 
@@ -109,7 +109,7 @@ git push --follow-tags     # GitHub Actions 测试通过后，发布到 npm 并�
 - `src/format/`：飞书文档格式的解析、检查和网页渲染，`markdown.ts` 负责和 Markdown 互相转换。配色在 `palettes.ts`，每套只写十来个参数，其余颜色自动推导，测试会检查对比度
 - `src/feishu/`：登录和开放接口，`publish.ts` 负责写成飞书文档，`connect.ts` 负责创建应用
 - `src/free/`：自由排版
-- `content/`：给 AI 的写作说明、风格和模板。改风格直接改 `content/styles/*.css`，新增后在 `index.json` 登记
+- `content/`：给 AI 的写作说明、风格、模板和第一次打开时的示例文档。改风格直接改 `content/styles/*.css`，新增后在 `index.json` 登记
 - `src/cli/`：命令行工具，只是服务的客户端
 
 ## 许可证
