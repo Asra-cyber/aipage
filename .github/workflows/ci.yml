@@ -27,6 +27,58 @@ jobs:
       - run: npm test
       - run: npm audit --omit=dev --audit-level=high
 
+  # 在真实的 systemd 上部署：普通用户、root，以及没有 systemd 的容器
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      AIPAGE_SKIP_FEISHU: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: 普通用户部署，不需要任何手动步骤
+        run: |
+          sudo loginctl disable-linger "$USER"
+          sh deploy.sh | tee /tmp/out
+          grep 部署完成 /tmp/out
+          if grep 提示 /tmp/out; then exit 1; fi
+      - name: 异常退出后自动重启
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          health() { curl -sf http://localhost:3780/api/v1/health; }
+          health
+          systemctl --user is-enabled aipage.service
+          loginctl show-user "$USER" --property=Linger | grep yes
+          before=$(systemctl --user show aipage.service --property=MainPID --value)
+          kill -9 "$before"
+          for i in $(seq 20); do sleep 1; if health; then break; fi; done
+          health
+          test "$(systemctl --user show aipage.service --property=MainPID --value)" != "$before"
+      - name: 重复部署、重启和卸载
+        run: |
+          sh deploy.sh
+          ~/.aipage/service restart
+          ~/.aipage/service logs | grep 已启动
+          ~/.aipage/service uninstall
+          if curl -sf http://localhost:3780/api/v1/health; then exit 1; fi
+          test -f ~/.aipage/data/library.db
+      - name: root 安装为系统服务，目录里有空格和特殊字符，对外网址还没有配好
+        run: |
+          sudo env "PATH=$PATH" AIPAGE_SKIP_FEISHU=1 "AIPAGE_HOME=/opt/ai page 100%" PORT=3781 BASE_URL=https://doc.example.com sh deploy.sh
+          curl -sf http://localhost:3781/api/v1/health
+          systemctl list-unit-files 'aipage-*' | grep enabled
+          sudo "/opt/ai page 100%/service" uninstall
+          if systemctl list-unit-files 'aipage-*' | grep enabled; then exit 1; fi
+      - name: 没有 systemd 的容器里给出启动命令
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -e AIPAGE_SKIP_FEISHU=1 node:24-slim sh -c '
+            cp -r /src /aipage && cd /aipage && sh deploy.sh | tee /tmp/out && grep "用下面的命令启动" /tmp/out
+            sh -c "$(grep "server.js" /tmp/out)" & sleep 4
+            node -e "fetch(\"http://127.0.0.1:3780/api/v1/health\").then(r=>r.json()).then(b=>{console.log(b);process.exit(b.ok?0:1)})"'
+
   # 命令行工具支持更低的 Node 版本，单独确认能安装和运行
   cli:
     runs-on: ubuntu-latest

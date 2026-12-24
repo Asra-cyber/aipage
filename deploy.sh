@@ -41,11 +41,7 @@ main() {
   printf '#!/bin/sh\n%sexec "%s" "%s" "$@"\n' "${AIPAGE_HOME:+export AIPAGE_HOME=\"$AIPAGE_HOME\"; }" "$(command -v node)" "$script" > "$home/service"
   chmod +x "$home/service"
 
-  if [ "$(uname)" = Darwin ]; then
-    "$home/service" install
-  else
-    "$home/service" init
-  fi
+  "$home/service" install
 
   if [ -z "${AIPAGE_SKIP_FEISHU:-}" ]; then
     say "连接飞书"
@@ -54,11 +50,10 @@ main() {
   fi
 
   url=$(sed -n 's/^BASE_URL=//p' "$home/server.env")
-  if [ "$(uname)" = Darwin ]; then
+  if "$home/service" status >/dev/null 2>&1; then
     say "部署完成：$url"
   else
-    say "已安装。用下面的命令启动，需要常驻时交给 systemd 等工具托管："
-    echo "node --disable-warning=ExperimentalWarning --env-file=$home/server.env $home/app/node_modules/aipage-server/dist/server.js"
+    say "已安装到 $home，用上面的命令启动后打开 $url"
   fi
 }
 
