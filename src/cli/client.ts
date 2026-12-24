@@ -11,7 +11,7 @@ export const EXIT = { ok: 0, error: 1, usage: 2, auth: 3, invalid: 4, notFound: 
 
 const EXIT_OF: Record<string, number> = {
   INVALID_ARGUMENT: EXIT.usage, FILE_TOO_LARGE: EXIT.usage, AUTH_REQUIRED: EXIT.auth, FEISHU_LOGIN_REQUIRED: EXIT.auth, NOT_CONFIGURED: EXIT.auth,
-  MISSING_PERMISSION: EXIT.auth, HAS_PROBLEMS: EXIT.invalid, MISSING_FILES: EXIT.invalid, FREE_MODE: EXIT.invalid, NOT_FOUND: EXIT.notFound,
+  FORBIDDEN: EXIT.auth, NEEDS_PERSON: EXIT.auth, MISSING_PERMISSION: EXIT.auth, HAS_PROBLEMS: EXIT.invalid, MISSING_FILES: EXIT.invalid, FREE_MODE: EXIT.invalid, NOT_FOUND: EXIT.notFound,
   CLOUD_CHANGED: EXIT.publish, PUBLISH_FAILED: EXIT.publish, SERVICE_UNAVAILABLE: EXIT.unavailable, TIMEOUT: EXIT.timeout,
 }
 

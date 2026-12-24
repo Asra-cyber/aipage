@@ -40,9 +40,13 @@ export interface Viewer {
   user?: User
   /** 点登录时，要在新标签页打开的飞书确认页。没有时直接跳转到授权页 */
   confirm?: Step
+  /** 没有登录，只能看公开的文档 */
+  guest?: boolean
 }
 
-const LOCAL_OWNER = 'local'
+/** 本机使用时文档的归属 */
+export const LOCAL_OWNER = 'local'
+export const GUEST: Viewer = { owner: '', guest: true }
 
 const isConnected = (user: User) => Math.max(user.access_expires_at, user.refresh_expires_at) > Date.now()
 
@@ -233,6 +237,20 @@ export class Auth {
   logout(session: string | undefined) {
     if (this.local) this.store.deleteUsers()
     else if (session) this.store.deleteSession(digest(session, this.config.secret))
+  }
+
+  /**
+   * 打开别人的文档前，确认这个人仍然可以使用飞书应用。会话有效期很长，不能只看有没有登录。
+   * 令牌大约两小时过期一次，过期时要向飞书续期，已经离职或不在应用可用范围内的人会被拒绝。
+   */
+  async confirm({ user }: Viewer): Promise<void> {
+    try {
+      await this.accessToken(user?.open_id ?? '')
+    } catch (err) {
+      if (err instanceof AuthExpiredError) throw new AuthExpiredError('请重新登录飞书，确认你仍然可以使用这个服务')
+      // 暂时连不上飞书时不拦，否则飞书出问题时所有分享都打不开
+      console.error('[auth] 没能向飞书核对身份：', (err as Error).message)
+    }
   }
 
   /** 取可用的访问令牌，临近过期时自动刷新 */

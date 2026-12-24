@@ -197,7 +197,12 @@ export async function openDocument({ id, mount, data, meta, saver, onTitle, onPa
       view.dispatch(anchors.locate(view.state, result.toc))
       problems = showProblems(view, result.problems, problems)
     },
-    setMeta: (text) => (tools.metaDOM.textContent = text),
+    /** 标题下面的作者、协作者和修改时间。没变时不动，免得头像闪一下 */
+    setMeta(html) {
+      if (html === tools.meta) return
+      tools.meta = html
+      tools.metaDOM.innerHTML = html
+    },
     focusTitle() {
       view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)))
       view.focus()

@@ -16,6 +16,18 @@ export interface MockOptions {
 export const CLIENT = { id: 'cli_test', secret: 'secret' }
 export const ME = 'ou_me'
 
+export interface MockUser {
+  open_id: string
+  union_id: string
+  name: string
+  avatar_thumb?: string
+}
+export const USERS = {
+  me: { open_id: ME, union_id: 'on_me', name: '示例用户', avatar_thumb: '' },
+  li: { open_id: 'ou_li', union_id: 'on_li', name: '李四', avatar_thumb: 'https://img.test/li.png' },
+  wang: { open_id: 'ou_wang', union_id: 'on_wang', name: '王五', avatar_thumb: '' },
+} satisfies Record<string, MockUser>
+
 export interface MockBlock {
   block_id: string
   block_type: number
@@ -81,9 +93,13 @@ function checkNesting(type: number, children: MockBlock[]) {
 /** 模拟飞书授权与写接口，仅供测试使用 */
 export function mockFeishu(options: MockOptions = {}) {
   const app = new Hono()
-  const codes = new Map<string, { challenge: string; redirect: string }>()
-  const access = new Set<string>()
-  const refresh = new Set<string>()
+  const codes = new Map<string, { challenge: string; redirect: string; user: MockUser }>()
+  const access = new Map<string, MockUser>()
+  const refresh = new Map<string, MockUser>()
+  /** 下一次授权时登录的人 */
+  let current: MockUser = USERS.me
+  /** 已经离职或不在应用可用范围内的人 */
+  const dismissed = new Set<string>()
   const calls: string[] = []
   /** 让指定接口的下一次请求返回限流错误 */
   const throttleOnce = new Set<string>()
@@ -120,28 +136,34 @@ export function mockFeishu(options: MockOptions = {}) {
     if (options.redirectReady === false) return c.html('错误码：20029 redirect_uri 请求不合法')
     if (q.scope?.split(' ').some((s) => !scopes.includes(s))) return c.html('错误码：20027 应用未开通权限')
     const code = randomUUID()
-    codes.set(code, { challenge: q.code_challenge ?? '', redirect: q.redirect_uri ?? '' })
+    codes.set(code, { challenge: q.code_challenge ?? '', redirect: q.redirect_uri ?? '', user: current })
     return c.redirect(`${q.redirect_uri}?code=${code}&state=${encodeURIComponent(q.state ?? '')}`)
   })
   app.post('/oauth/v3/token', async (c) => {
     const f = (await c.req.parseBody()) as Record<string, string>
     const bad = (error_description: string) => Response.json({ code: 20003, error: 'invalid_grant', error_description }, { status: 400 })
     if (f.client_id !== CLIENT.id || f.client_secret !== CLIENT.secret) return bad('client 凭证错误')
+    let user = current
     if (f.grant_type === 'authorization_code') {
       const grant = codes.get(f.code ?? '')
       codes.delete(f.code ?? '')
       if (!grant || grant.redirect !== f.redirect_uri) return bad('授权码无效')
       // 真实接口的限制：授权页的 PKCE 只能搭配旧版换令牌接口，新版一律拒绝
       if (grant.challenge || f.code_verifier) return Response.json({ code: 20049, error: 'invalid_grant', error_description: 'PKCE code challenge failed.' }, { status: 400 })
+      user = grant.user
     } else if (f.grant_type === 'urn:ietf:params:oauth:grant-type:device_code') {
       const waiting = decide(f.device_code)
       if (waiting) return waiting
-    } else if (!refresh.delete(f.refresh_token ?? '')) {
-      return bad('refresh_token 无效或已使用')
+    } else {
+      const owner = refresh.get(f.refresh_token ?? '')
+      if (!owner) return bad('refresh_token 无效或已使用')
+      refresh.delete(f.refresh_token!)
+      if (dismissed.has(owner.open_id)) return Response.json({ code: 20010, error: 'access_denied', error_description: '用户无应用使用权限' }, { status: 400 })
+      user = owner
     }
     const tokens = { access_token: `u-${randomUUID()}`, refresh_token: `r-${randomUUID()}` }
-    access.add(tokens.access_token)
-    refresh.add(tokens.refresh_token)
+    access.set(tokens.access_token, user)
+    refresh.set(tokens.refresh_token, user)
     return c.json({ code: 0, ...tokens, expires_in: options.expiresIn ?? 7200, refresh_token_expires_in: 604800, token_type: 'Bearer' })
   })
   const deviceReply = (c: Context, path: string, scope: string) => {
@@ -188,7 +210,7 @@ export function mockFeishu(options: MockOptions = {}) {
     await next()
     if (token && c.res.ok) replies.set(token, ((await c.res.clone().json()) as { data: unknown }).data)
   })
-  app.get('/open-apis/authen/v1/user_info', () => ok({ open_id: ME, union_id: 'on_me', name: '示例用户', avatar_thumb: '' }))
+  app.get('/open-apis/authen/v1/user_info', (c) => ok(access.get(c.req.header('authorization')!.replace('Bearer ', ''))))
 
   // ── 飞书文档 ──
   const docOf = (id: string) => {
@@ -473,5 +495,9 @@ export function mockFeishu(options: MockOptions = {}) {
     },
     expireAccess: () => access.clear(),
     revoke: () => (access.clear(), refresh.clear()),
+    /** 之后授权登录的是这个人 */
+    signIn: (user: MockUser) => void (current = user),
+    /** 离职，或者移出应用的可用范围 */
+    dismiss: (user: MockUser) => void dismissed.add(user.open_id),
   }
 }

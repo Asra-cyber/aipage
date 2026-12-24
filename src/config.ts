@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { decrypt, encrypt } from './lib/crypto.ts'
+import { type Share, SHARES } from './sharing.ts'
 
 export interface Config {
   host: string
@@ -24,6 +25,8 @@ export interface Config {
   timeZone: string
   /** 用户第一次打开时放入示例文档 */
   samples: boolean
+  /** 管理员允许文档最多分享到哪一档。调低后，已经分享的也按这个限制 */
+  shareLimit: Share
   /** 飞书接口调用间隔的倍数，正常为 1，测试时调小 */
   intervalScale: number
 }
@@ -54,8 +57,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     secret,
     timeZone: env.TIME_ZONE || 'Asia/Shanghai',
     samples: env.SAMPLE_DOCS !== 'off',
+    shareLimit: loadShareLimit(env.SHARE_LIMIT),
     intervalScale: Number(env.FEISHU_INTERVAL_SCALE ?? 1),
   }
+}
+
+function loadShareLimit(value: string | undefined): Share {
+  const share = SHARES.find((s) => s === (value || 'public'))
+  if (!share) throw new Error(`SHARE_LIMIT 不能是「${value}」，可选 ${SHARES.join('、')}`)
+  return share
 }
 
 export const isConfigured = (config: Config) => Boolean(config.appId && config.appSecret)

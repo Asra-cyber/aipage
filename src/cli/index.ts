@@ -25,6 +25,7 @@ const HELP = `aipage ${VERSION}：写出和飞书文档一样的 HTML，并转�
   export <文件或 ID>         导出可以单独打开的 HTML 文件
 
 管理
+  share <ID> <范围>          设置谁能打开，--edit 允许编辑
   list                       列出文档
   get <ID>                   取回 HTML 源码
   open [ID]                  在浏览器中打开
@@ -88,6 +89,14 @@ error 必须修改，否则内容会丢失或不能转成飞书文档；warning 
 
 导出一个独立的 HTML 文件，图片、样式和脚本都在里面。默认以标题命名，存到当前目录。
 `,
+  share: `aipage share <ID> <private|members> [--edit]
+
+设置拿到链接的人能不能打开。
+  private    只有自己
+  members    能登录这个服务的人可以看，加上 --edit 可以编辑
+
+公开到互联网（不用登录就能看）要由人在网页上确认：打开文档，点右上角的「分享」。
+`,
   list: `aipage list [--query 关键词] [--mode feishu|free]
 `,
   get: `aipage get <ID> [-o 路径] [--force]
@@ -150,7 +159,7 @@ function parse() {
         help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, json: { type: 'boolean' }, url: { type: 'string' },
         template: { type: 'string' }, mode: { type: 'string' }, style: { type: 'string' }, palette: { type: 'string' }, id: { type: 'string' }, new: { type: 'boolean' },
         force: { type: 'boolean' }, folder: { type: 'string' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
-        output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
+        output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, edit: { type: 'boolean' }, use: { type: 'string' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
       },
     })
   } catch (err) {
@@ -312,6 +321,13 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     if (path === '-') return void process.stdout.write(body)
     const file = writeOutput(extname(path) ? path : `${path}.html`, body)
     print({ file, size: body.byteLength }, `已导出 ${file}`)
+  },
+
+  async share() {
+    const [id, share] = args
+    if (!id || !share || args.length > 2) throw new CliError('INVALID_ARGUMENT', '需要指定文档 ID，以及 private 或 members', 'aipage share --help')
+    const doc = await client.json<Doc & { share: string; can_edit: boolean }>('PUT', docPath(id, '/share'), { share, can_edit: Boolean(flags.edit) })
+    print(doc, `《${doc.title}》${doc.share === 'private' ? '只有你能打开' : `已分享，能登录这个服务的人可以${doc.can_edit ? '编辑' : '查看'}`}\n${doc.web_url}`)
   },
 
   async list() {

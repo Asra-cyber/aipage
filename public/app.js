@@ -327,6 +327,21 @@ function setupTemplates() {
 
 // ───────────────────────── 阅读页 ─────────────────────────
 function setupReader() {
+  const scrolled = new IntersectionObserver((entries) => $('.reader-bar').classList.toggle('is-scrolled', !entries.at(-1).isIntersecting), { rootMargin: '-54px 0px 0px' })
+  const watchTitle = () => {
+    scrolled.disconnect()
+    if ($('.article-header h1')) scrolled.observe($('.article-header h1'))
+  }
+  watchTitle()
+  document.addEventListener('article:change', watchTitle)
+
+  // 切换写作方式、恢复旧版本后页面会刷新，刷新后再提示
+  const message = sessionStorage.getItem('switched')
+  sessionStorage.removeItem('switched')
+  if (message) toast(message, 6000)
+
+  // 没有登录的访客没有文档列表
+  if (!$('#rail')) return
   const narrow = matchMedia('(max-width: 860px)')
   const filter = $('#rail-filter')
   const items = $$('#rail-list li')
@@ -360,14 +375,6 @@ function setupReader() {
       filter.focus()
     }
   })
-
-  const scrolled = new IntersectionObserver((entries) => $('.reader-bar').classList.toggle('is-scrolled', !entries.at(-1).isIntersecting), { rootMargin: '-54px 0px 0px' })
-  const watchTitle = () => {
-    scrolled.disconnect()
-    if ($('.article-header h1')) scrolled.observe($('.article-header h1'))
-  }
-  watchTitle()
-  document.addEventListener('article:change', watchTitle)
 }
 
 // ───────────────────────── 阅读和编辑 ─────────────────────────
@@ -416,7 +423,7 @@ function setupEditing() {
 }
 
 // ── 换配色、换风格 ──
-for (const button of $$('.palette-list button')) {
+for (const button of $$('.palette-list :is([data-palette], [data-style])')) {
   button.addEventListener('click', async () => {
     const [[name, value]] = Object.entries(button.dataset)
     try {
@@ -461,10 +468,6 @@ function setupSwitch() {
     if (use || e.target === dialog || e.target.closest('[data-close]')) dialog.close()
     if (use) change(use)
   })
-
-  const message = sessionStorage.getItem('switched')
-  sessionStorage.removeItem('switched')
-  if (message) toast(message, 6000)
 }
 
 // ───────────────────────── 转成飞书文档 ─────────────────────────

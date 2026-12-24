@@ -1,4 +1,4 @@
-/** 安装和管理后台服务，以及连接飞书应用。安装由 deploy.sh 完成，日常用 ~/.aipage/service <status|update|connect|restart|logs|uninstall> */
+/** 安装和管理后台服务，以及连接飞书应用。安装由 deploy.sh 完成，日常用 ~/.aipage/service <status|update|connect|adopt|restart|logs|uninstall> */
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -158,6 +158,27 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     // 趁热完成登录，之后就可以直接转成飞书文档
     if (fresh) openBrowser(`${baseUrl()}/login`)
   },
+  /** 把本机使用时写的文档转给一个飞书账号。改成给多人使用后，文档有了归属才看得到 */
+  async adopt() {
+    if (!existsSync(ENV_FILE)) throw new Error('服务还没有安装，先运行 sh deploy.sh')
+    const config = loadConfig(settings())
+    if (isLocal(config)) return console.log('现在是本机使用，文档都能看到，不需要转。改成给多人使用之后再运行')
+    // 读数据库时 Node 会提示 SQLite 是实验功能，与使用无关
+    process.removeAllListeners('warning')
+    const [{ Store }, { LOCAL_OWNER }] = await Promise.all([import('./db.ts'), import('./auth.ts')])
+    const store = new Store(join(config.dataDir, 'library.db'))
+    try {
+      const count = store.docs(LOCAL_OWNER).length
+      if (!count) return console.log('没有需要转的文档')
+      const people = store.people()
+      const person = people[Number(process.argv[3]) - 1]
+      if (person) return console.log(`已把 ${store.transfer(LOCAL_OWNER, person.id)} 篇文档转给 ${person.name}`)
+      if (!people.length) throw new Error(`先在 ${config.baseUrl} 用飞书登录一次，再运行这个命令`)
+      console.log(`有 ${count} 篇本机使用时写的文档。要转给谁？运行 ${HOME}/service adopt <序号>：\n${people.map((p, i) => `  ${i + 1}  ${p.name}`).join('\n')}`)
+    } finally {
+      store.close()
+    }
+  },
   async logs() {
     if (existsSync(LOG_FILE)) console.log(readFileSync(LOG_FILE, 'utf8').split('\n').slice(-51).join('\n'))
   },
@@ -169,7 +190,7 @@ const COMMANDS: Record<string, () => Promise<void>> = {
 
 const command = COMMANDS[process.argv[2] ?? '']
 if (!command) {
-  console.error('用法：service <status|update|connect|restart|logs|uninstall>')
+  console.error('用法：service <status|update|connect|adopt|restart|logs|uninstall>')
   process.exitCode = 2
 } else {
   await command().catch((err: Error) => {
