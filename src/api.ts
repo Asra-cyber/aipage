@@ -5,6 +5,7 @@ import { type Config, isConfigured } from './config.ts'
 import type { Comment, Doc, Settings, Store } from './db.ts'
 import { ApiError } from './errors.ts'
 import { exportHtml } from './export.ts'
+import type { Side } from './feishu/sync.ts'
 import { fromMarkdown, type MarkdownDoc, toMarkdown } from './format/markdown.ts'
 import { PALETTES } from './format/palettes.ts'
 import type { Mode } from './format/source.ts'
@@ -300,9 +301,18 @@ export function privateApi(config: Config, store: Store, library: Library) {
 
   api.post('/documents/:id/publish', async (c) => {
     const doc = find(c.get('viewer'), c.req.param('id'))
-    const body = (await c.req.json().catch(() => ({}))) as { as_new?: boolean; force?: boolean; folder?: string }
-    const next = await library.publish(c.get('viewer'), doc, { asNew: body.as_new === true, force: body.force === true, folder: body.folder?.trim() })
-    return c.json(summary(next, config.baseUrl))
+    const body = (await c.req.json().catch(() => ({}))) as { as_new?: boolean; force?: boolean; folder?: string; use?: unknown; choices?: Record<string, unknown>; preview?: boolean }
+    const side = (value: unknown): Side | undefined => {
+      if (value === undefined || value === 'here' || value === 'feishu') return value
+      throw new ApiError(400, 'INVALID_ARGUMENT', `use 不能是「${value}」`, '可选 here（用这里的）、feishu（保留飞书的）')
+    }
+    const choices: Record<string, Side> = {}
+    for (const [id, value] of Object.entries(body.choices ?? {})) choices[id] = side(value) ?? 'feishu'
+    const { doc: next, plan } = await library.publish(c.get('viewer'), doc, {
+      asNew: body.as_new === true, force: body.force === true, folder: body.folder?.trim(), use: side(body.use), choices, preview: body.preview === true,
+    })
+    const comments = library.review.counts(doc.id)
+    return c.json({ ...summary(next, config.baseUrl), ...(comments ? { comments } : {}), ...(plan ? { plan } : {}) })
   })
 
   return api

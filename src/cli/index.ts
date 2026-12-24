@@ -68,16 +68,20 @@ error 必须修改，否则内容会丢失或不能转成飞书文档；warning 
   --id ID    更新指定的文档
   --new      不更新，另存一篇
 `,
-  publish: `aipage publish <文件或 ID> [--folder 链接] [--force] [--new] [--no-wait] [--timeout 秒]
+  publish: `aipage publish <文件或 ID> [--dry-run] [--use here|feishu] [--folder 链接] [--force] [--new] [--no-wait] [--timeout 秒]
 
-转成飞书文档。给出文件时会先保存。已经转换过的会更新同一篇飞书文档，内容没有变化时直接返回。
+转成飞书文档。给出文件时会先保存。已经转换过的会更新同一篇，只改有变化的段落，飞书里的其他修改和评论会保留。
+  --dry-run        只列出会改哪些地方，不写入
+  --use here       同一段两边都改过时，用这里的
+  --use feishu     同一段两边都改过时，保留飞书的
   --folder 链接    新建的飞书文档放进这个飞书文件夹，默认放在“我的空间”
-  --force          飞书文档被改过时，仍然覆盖
+  --force          不管飞书里改了什么，整篇重写。飞书里的修改和评论会丢失
   --new            另建一篇飞书文档
   --no-wait        提交后立即返回
   --timeout 秒     最长等待时间，默认 300
 
-返回的 cloud.url 是飞书文档链接，cloud.notes 是没能写进去的内容。
+返回的 cloud.url 是飞书文档链接，cloud.notes 是没能写进去的内容，plan 是这次改了哪些地方：edited、added、removed 是处数，comments 是会丢失的评论数，kept 是保留下来的飞书里的修改。
+两边都改过同一段时返回 CLOUD_CHANGED，conflicts 列出每一处的 here 和 there，先问用户用哪一边。
 `,
   comments: `aipage comments <文件或 ID> [--wait] [--timeout 秒]
 
@@ -145,6 +149,14 @@ interface Doc {
   updated_at: string
   cloud: { state: 'none' | 'publishing' | 'ready' | 'failed'; url?: string; outdated?: boolean; stage?: string; progress?: number; error?: string; notes?: string[] }
 }
+interface Plan {
+  edited: number
+  added: number
+  removed: number
+  comments: number
+  kept: { how: 'edited' | 'removed' | 'added'; text: string }[]
+  conflicts: { line: number; here: string; there: string; choice?: string }[]
+}
 interface Task {
   id: string
   quote: string
@@ -185,7 +197,7 @@ function parse() {
         help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, json: { type: 'boolean' }, url: { type: 'string' },
         template: { type: 'string' }, mode: { type: 'string' }, style: { type: 'string' }, palette: { type: 'string' }, id: { type: 'string' }, new: { type: 'boolean' },
         force: { type: 'boolean' }, folder: { type: 'string' }, wait: { type: 'boolean' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
-        output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
+        output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
       },
     })
   } catch (err) {
@@ -195,9 +207,22 @@ function parse() {
 
 function fail(err: unknown): never {
   const e = err instanceof CliError ? err : new CliError('INTERNAL', (err as Error).message)
-  if (process.stderr.isTTY) process.stderr.write(`${e.message}\n${e.hint ? `建议：${e.hint}\n` : ''}`)
-  else process.stderr.write(`${JSON.stringify({ error: { code: e.code, message: e.message, hint: e.hint } })}\n`)
+  if (process.stderr.isTTY) process.stderr.write(`${e.message}\n${conflictLines(e.detail.conflicts as Plan['conflicts'] | undefined)}${e.hint ? `建议：${e.hint}\n` : ''}`)
+  else process.stderr.write(`${JSON.stringify({ error: { code: e.code, message: e.message, hint: e.hint, ...e.detail } })}\n`)
   process.exit(e.exitCode)
+}
+
+const conflictLines = (conflicts: Plan['conflicts'] = []) =>
+  conflicts.map((c) => `${c.line ? `第 ${c.line} 行` : '这里删掉的一段'}\n  这里：${c.here || '（删掉了）'}\n  飞书：${c.there || '（删掉了）'}\n`).join('')
+
+const planLines = ({ edited, added, removed, comments, kept }: Plan) => {
+  const counts = [edited && `更新 ${edited} 处`, added && `新增 ${added} 处`, removed && `删除 ${removed} 处`].filter(Boolean)
+  const how = { edited: '改过', removed: '删掉了', added: '新加了' }
+  return [
+    counts.length ? `${counts.join('、')}，其余内容不动` : '内容没有变化',
+    ...(comments ? [`飞书里有 ${comments} 条评论会随着删掉的内容消失`] : []),
+    ...(kept.length ? [`保留飞书里的 ${kept.length} 处修改：`, ...kept.map((k) => `  ${how[k.how]}：${k.text || '图片或表格'}`)] : []),
+  ]
 }
 
 /** 结果只走 stdout，进度只走 stderr，方便程序解析 */
@@ -326,7 +351,14 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     const ref = oneArg('文件或文档 ID')
     const timeout = timeoutOf(300)
     const id = await resolveDoc(ref)
-    let doc = await client.json<Doc>('POST', docPath(id, '/publish'), { as_new: Boolean(flags.new), force: Boolean(flags.force), folder: flags.folder })
+    const options = { as_new: Boolean(flags.new), force: Boolean(flags.force), folder: flags.folder, use: flags.use }
+    if (flags['dry-run']) {
+      const { title, plan } = await client.json<Doc & { plan?: Plan }>('POST', docPath(id, '/publish'), { ...options, preview: true })
+      const conflicts = plan?.conflicts.filter((c) => !c.choice) ?? []
+      return print({ id, title, plan: plan ?? null }, plan ? [...planLines(plan), ...(conflicts.length ? [`有 ${conflicts.length} 处两边都改过：`, conflictLines(conflicts).trimEnd()] : [])].join('\n') : '会写一篇完整的飞书文档')
+    }
+    let doc = await client.json<Doc & { plan?: Plan }>('POST', docPath(id, '/publish'), options)
+    const { plan } = doc
     const deadline = Date.now() + timeout
     while (doc.cloud.state === 'publishing' && !flags['no-wait']) {
       if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${doc.cloud.stage} ${doc.cloud.progress}%`)
@@ -337,7 +369,7 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
     if (doc.cloud.state === 'failed') throw new CliError('PUBLISH_FAILED', `转换失败：${doc.cloud.error}`, `aipage publish ${id}`)
     const { title, web_url, cloud } = doc
-    print({ id, title, web_url, cloud }, cloud.state === 'publishing' ? '已提交，正在后台转换' : [`《${title}》`, cloud.url, ...(cloud.notes ?? [])].join('\n'))
+    print({ id, title, web_url, cloud, ...(plan ? { plan } : {}) }, cloud.state === 'publishing' ? '已提交，正在后台转换' : [`《${title}》`, cloud.url, ...(plan ? planLines(plan) : []), ...(cloud.notes ?? [])].join('\n'))
   },
 
   async comments() {

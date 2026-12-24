@@ -9,7 +9,8 @@ import { ApiError } from './errors.ts'
 import { FeishuApi } from './feishu/api.ts'
 import { AuthExpiredError, FeishuError } from './feishu/http.ts'
 import { parseFolderLink } from './feishu/link.ts'
-import { type Media, publish, requiredCapabilities } from './feishu/publish.ts'
+import { type Media, publish, type PublishInput, type PublishResult, requiredCapabilities } from './feishu/publish.ts'
+import { Interrupted, planSync, type Side, type Summary } from './feishu/sync.ts'
 import { parseCloudDoc } from './format/parse.ts'
 import { type AssetInfo, type Rendered, renderCloudDoc } from './format/render.ts'
 import { fileNameOf, isLocalRef, type Mode, readSource, setMeta } from './format/source.ts'
@@ -42,9 +43,15 @@ export interface Inspection {
 export interface PublishOptions {
   /** 另建一篇，而不是更新之前转换的那篇 */
   asNew?: boolean
-  /** 飞书文档被人改过也照样覆盖 */
+  /** 不管飞书里改了什么，整篇重写 */
   force?: boolean
   folder?: string
+  /** 两边都改过的地方，统一用哪一边 */
+  use?: Side
+  /** 逐处选择，键是飞书里的块 ID */
+  choices?: Record<string, Side>
+  /** 只看会改哪些地方，不写入 */
+  preview?: boolean
 }
 
 export interface SwitchOptions {
@@ -279,8 +286,8 @@ export class Library {
 
   // ───────────────────────── 转成飞书文档 ─────────────────────────
 
-  async publish(viewer: Viewer, doc: Doc, options: PublishOptions): Promise<Doc> {
-    if (doc.cloud_state === 'publishing') return doc
+  async publish(viewer: Viewer, doc: Doc, options: PublishOptions): Promise<{ doc: Doc; plan?: Summary }> {
+    if (doc.cloud_state === 'publishing') return { doc }
     const { cloud, problems, files } = this.inspect(doc.html)
     if (!cloud) throw new ApiError(409, 'FREE_MODE', '自由排版的网页要先切换成飞书文档，才能转换', `运行 aipage switch ${doc.id} feishu，或在网页上切换`)
     const errors = problems.filter((p) => p.level === 'error')
@@ -302,50 +309,72 @@ export class Library {
     }
 
     const api = new FeishuApi(this.auth.client(viewer.user.open_id))
-    const target = options.asNew ? undefined : await this.existingTarget(api, doc, Boolean(options.force))
-    if (target === 'current') return doc
-    this.store.updateDoc(doc.id, { cloud_state: 'publishing', cloud_stage: '准备中', cloud_progress: 0, cloud_error: '', cloud_notes: [] })
-    void this.run(api, viewer.user.open_id, doc, cloud, target, folder)
-    return this.store.doc(doc.owner, doc.id)!
+    const stored = new Map(this.store.assets(doc.id).map((a) => [a.ref, a.file]))
+    const input: PublishInput = {
+      doc: cloud, api, openId: viewer.user.open_id, folder,
+      fileKey: (ref) => stored.get(ref) ?? ref,
+      media: (local, kind) => this.media(doc, local, kind),
+      onCreated: (id) => this.store.updateDoc(doc.id, { cloud_id: id, cloud_url: '', cloud_revision: 0, cloud_source_at: 0 }),
+      onProgress: (cloud_stage, cloud_progress) => this.store.updateDoc(doc.id, { cloud_stage, cloud_progress }),
+    }
+    const revision = options.asNew ? undefined : await this.revisionOf(api, doc)
+    if (revision === undefined) return options.preview ? { doc } : this.start(doc, input, () => publish(input))
+
+    const docId = doc.cloud_id
+    // cloud_revision 为 0 说明上次没有写完，那篇是残缺的，直接重写
+    if (options.force || !doc.cloud_revision) return options.preview ? { doc } : this.start(doc, input, () => publish({ ...input, target: docId }))
+    if (doc.cloud_source_at === doc.updated_at) return { doc }
+    const trust = revision === doc.cloud_revision
+    const plan = await planSync({ ...input, target: docId }, {
+      docId, url: doc.cloud_url, snapshot: this.store.snapshot(doc.id, docId), trust, choices: { all: options.use, each: options.choices },
+    })
+    if (options.preview) return { doc, plan: plan.summary }
+    if (plan.blocked) {
+      const conflicts = plan.summary.conflicts.filter((c) => !c.choice)
+      throw new ApiError(409, 'CLOUD_CHANGED', `有 ${conflicts.length} 处在飞书里也改过，需要选择用哪一边`, '都用这里的加 --use here，都保留飞书的加 --use feishu，另建一篇加 --new', { conflicts })
+    }
+    return { ...this.start(doc, input, plan.run, trust), plan: plan.summary }
   }
 
   private loginRequired() {
     return new ApiError(401, 'FEISHU_LOGIN_REQUIRED', '转成飞书文档需要先登录飞书', `在浏览器打开 ${this.config.baseUrl}/login 登录飞书`)
   }
 
-  /** 找到要更新的飞书文档。没有变化时返回 current；已被删除时返回 undefined，重新建一篇 */
-  private async existingTarget(api: FeishuApi, doc: Doc, force: boolean): Promise<string | 'current' | undefined> {
+  /** 要更新的飞书文档现在的版本。还没有建过、已被删除时返回 undefined，重新建一篇 */
+  private async revisionOf(api: FeishuApi, doc: Doc): Promise<number | undefined> {
     if (!doc.cloud_id) return undefined
-    let revision: number
     try {
-      revision = (await api.document(doc.cloud_id)).revision
+      return (await api.document(doc.cloud_id)).revision
     } catch (err) {
       if (err instanceof FeishuError && GONE.has(err.code)) return undefined
       throw err
     }
-    // cloud_revision 为 0 说明上次没有写完，那篇是残缺的，直接重写
-    const changed = doc.cloud_revision > 0 && revision !== doc.cloud_revision
-    if (changed && !force) {
-      throw new ApiError(409, 'CLOUD_CHANGED', '飞书文档被修改过，更新会覆盖这些修改', '确认覆盖用 --force，另建一篇用 --new')
-    }
-    return !changed && !force && doc.cloud_revision > 0 && doc.cloud_source_at === doc.updated_at ? 'current' : doc.cloud_id
   }
 
-  private async run(api: FeishuApi, openId: string, doc: Doc, cloud: CloudDoc, target: string | undefined, folder: string | undefined) {
+  private start(doc: Doc, input: PublishInput, job: () => Promise<PublishResult>, trust = false): { doc: Doc } {
+    this.store.updateDoc(doc.id, { cloud_state: 'publishing', cloud_stage: '准备中', cloud_progress: 0, cloud_error: '', cloud_notes: [] })
+    void this.run(input.api, doc, job, trust)
+    return { doc: this.store.doc(doc.owner, doc.id)! }
+  }
+
+  private async run(api: FeishuApi, doc: Doc, job: () => Promise<PublishResult>, trust: boolean) {
     try {
-      const result = await publish({
-        doc: cloud, api, openId, target, folder,
-        media: (local, kind) => this.media(doc, local, kind),
-        onCreated: (id) => this.store.updateDoc(doc.id, { cloud_id: id, cloud_url: '', cloud_revision: 0, cloud_source_at: 0 }),
-        onProgress: (cloud_stage, cloud_progress) => this.store.updateDoc(doc.id, { cloud_stage, cloud_progress }),
-      })
+      const result = await job()
+      this.store.saveSnapshot(doc.id, result.docId, result.snapshot)
       this.store.updateDoc(doc.id, {
         cloud_state: 'ready', cloud_stage: '', cloud_progress: 100, cloud_id: result.docId, cloud_url: result.url,
         cloud_revision: result.revision, cloud_source_at: doc.updated_at, cloud_notes: result.notes,
       })
-    } catch (err) {
+    } catch (caught) {
+      const err = caught instanceof Interrupted ? (caught.cause as Error) : (caught as Error)
       console.error(`[publish] ${doc.id} 失败：`, err)
-      const message = err instanceof AuthExpiredError ? '飞书登录已过期，请重新登录后再试' : (err as Error).message
+      if (caught instanceof Interrupted) {
+        if (caught.snapshot) this.store.saveSnapshot(doc.id, doc.cloud_id, caught.snapshot)
+        // 版本号变大是这次更新造成的，不是别人改的
+        const revision = caught.broken ? 0 : trust ? await api.document(doc.cloud_id).then((d) => d.revision, () => undefined) : undefined
+        this.store.updateDoc(doc.id, { cloud_revision: revision })
+      }
+      const message = err instanceof AuthExpiredError ? '飞书登录已过期，请重新登录后再试' : err.message
       this.store.updateDoc(doc.id, { cloud_state: 'failed', cloud_stage: '', cloud_error: message })
     }
   }

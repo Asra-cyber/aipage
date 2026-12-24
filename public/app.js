@@ -420,11 +420,19 @@ function setupSwitch() {
 function setupPublish() {
   const dialog = $('#publish')
   const { id } = $('#reader-actions').dataset
+  const box = $('#publish-plan')
+  const updateButton = $('#publish-update')
   const show = (state) => (dialog.dataset.state = state)
   const fail = (err) => {
     $('#publish-error').textContent = err.message
     $('#publish-hint').textContent = err.hint ?? ''
     show('failed')
+  }
+  const make = (tag, className, ...kids) => {
+    const node = document.createElement(tag)
+    node.className = className
+    node.append(...kids)
+    return node
   }
 
   async function watch() {
@@ -446,36 +454,100 @@ function setupPublish() {
       if (cloud.state === 'failed') return fail({ message: cloud.error })
       const notes = cloud.notes ?? []
       $('#publish-link').href = cloud.url
-      $('#publish-summary').textContent = notes.length ? '飞书文档已经写好，但有些内容没有写进去：' : '飞书文档已经写好，和这里的内容一致。'
-      $('#publish-notes').replaceChildren(...notes.map((n) => Object.assign(document.createElement('li'), { textContent: n })))
-      $('#publish-update').hidden = true
+      $('#publish-summary').textContent = notes.length ? '飞书文档已经写好，但有些内容没有写进去：' : '飞书文档已经写好。'
+      $('#publish-notes').replaceChildren(...notes.map((n) => make('li', '', n)))
+      box.replaceChildren()
+      box.dataset.outdated = ''
+      updateButton.hidden = true
       $('#publish-open').innerHTML = '打开飞书<i>文档</i>'
       return show('done')
     }
+  }
+
+  // ── 更新之前，先看看会改哪些地方 ──
+  let choices = {}
+  let conflicts = []
+  const ready = () => (updateButton.disabled = conflicts.some((c) => !choices[c.id]))
+  function conflictOf(c) {
+    const option = (side, label, text, none) => {
+      const input = Object.assign(document.createElement('input'), { type: 'radio', name: `use-${c.id}`, value: side, checked: choices[c.id] === side })
+      input.addEventListener('change', () => {
+        choices[c.id] = side
+        ready()
+      })
+      return make('label', '', input, make('span', '', make('b', '', label), text || none))
+    }
+    return make('fieldset', 'conflict', option('here', '用这里的', c.here, '（删掉这一段）'), option('feishu', '保留飞书的', c.there, '（飞书里删掉了）'))
+  }
+  function drawPlan({ edited, added, removed, comments, kept, conflicts: found }) {
+    conflicts = found
+    const counts = [edited && `更新 ${edited} 处`, added && `新增 ${added} 处`, removed && `删除 ${removed} 处`].filter(Boolean)
+    $('#publish-summary').textContent = counts.length ? `会${counts.join('、')}，其余内容不动。` : found.length ? '只有下面这些地方需要你决定。' : '内容没有变化，不需要更新。'
+    const parts = []
+    if (found.length) {
+      const all = (side, label) => {
+        const button = make('button', 'text-button', label)
+        button.type = 'button'
+        button.addEventListener('click', () => {
+          for (const c of conflicts) choices[c.id] = side
+          drawPlan({ edited, added, removed, comments, kept, conflicts })
+        })
+        return button
+      }
+      parts.push(make('p', 'plan-title', `${found.length} 处在飞书里也改过，用哪一边？`, ...(found.length > 1 ? [all('here', '都用这里的'), all('feishu', '都保留飞书的')] : [])), ...found.map(conflictOf))
+    }
+    if (comments) parts.push(make('p', 'plan-warn', `飞书里有 ${comments} 条评论会随着删掉的内容一起消失。`))
+    if (kept.length) {
+      const how = { edited: '改过', removed: '删掉了', added: '新加了' }
+      parts.push(make('details', 'plan-kept', make('summary', '', `飞书里有 ${kept.length} 处不一样，会保留`), make('ul', '', ...kept.slice(0, 30).map((k) => make('li', '', `${how[k.how]}：${k.text || '图片或表格'}`)))))
+    }
+    box.replaceChildren(...parts)
+    ready()
+  }
+  async function loadPlan() {
+    if (!box.dataset.outdated) return
+    $('#publish-summary').textContent = '正在和飞书文档比对'
+    updateButton.disabled = true
+    try {
+      const { plan } = await api('POST', `/documents/${id}/publish`, { preview: true })
+      if (plan) return drawPlan(plan)
+      $('#publish-summary').textContent = '会重新写一遍这篇飞书文档。'
+    } catch (err) {
+      if (err.code === 'FEISHU_LOGIN_REQUIRED') return show('login')
+      $('#publish-summary').textContent = [err.message, err.hint].filter(Boolean).join('。')
+    }
+    updateButton.disabled = false
   }
 
   dialog.addEventListener('click', async (e) => {
     if (e.target === dialog || e.target.closest('[data-close]')) return dialog.close()
     const button = e.target.closest('[data-publish]')
     if (!button) return
-    const action = button.dataset.publish
     show('working')
     $('#publish-stage').textContent = '准备中'
     $('#publish-progress').value = 0
     try {
-      await api('POST', `/documents/${id}/publish`, { as_new: action === 'new', force: action === 'force', folder: $('#publish-folder').value })
+      await api('POST', `/documents/${id}/publish`, { as_new: button.dataset.publish === 'new', choices, folder: $('#publish-folder').value })
       await watch()
     } catch (err) {
-      if (err.code === 'CLOUD_CHANGED') show('conflict')
-      else if (err.code === 'FEISHU_LOGIN_REQUIRED') show('login')
+      if (err.code === 'CLOUD_CHANGED') {
+        // 打开弹窗之后，飞书那边又有人改了
+        show('done')
+        loadPlan()
+      } else if (err.code === 'FEISHU_LOGIN_REQUIRED') show('login')
       else fail(err)
     }
   })
 
-  $('#publish-open').addEventListener('click', () => dialog.showModal())
+  const openDialog = () => {
+    dialog.showModal()
+    choices = {}
+    if (dialog.dataset.state === 'done') loadPlan()
+  }
+  $('#publish-open').addEventListener('click', openDialog)
   if (dialog.dataset.state === 'working') watch()
   if (location.hash === '#publish') {
     history.replaceState(null, '', location.pathname)
-    dialog.showModal()
+    openDialog()
   }
 }

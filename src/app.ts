@@ -115,7 +115,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     const isApi = c.req.path.startsWith('/api/')
     if (err instanceof RangeError && err.message.includes('call stack')) err = new ApiError(400, 'INVALID_ARGUMENT', '内容嵌套得太深，无法处理')
     if (err instanceof ApiError) {
-      return isApi ? c.json({ error: { code: err.code, message: err.message, hint: err.hint } }, err.status) : c.text(err.message, err.status)
+      return isApi ? c.json({ error: { code: err.code, message: err.message, hint: err.hint, ...err.detail } }, err.status) : c.text(err.message, err.status)
     }
     if (err instanceof AuthExpiredError) {
       return isApi ? c.json({ error: { code: 'AUTH_REQUIRED', message: err.message } }, 401) : showLogin(c, 400, '/', err.message)

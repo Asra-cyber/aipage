@@ -15,6 +15,7 @@ export interface RemoteBlock {
   block_type: number
   parent_id?: string
   children?: string[]
+  comment_ids?: string[]
   board?: { token?: string }
   sheet?: { token?: string }
   bitable?: { token?: string }
@@ -78,10 +79,10 @@ export class FeishuApi {
     )
   }
 
-  /** 创建有父子关系的一批块，返回临时 ID → 实际 ID */
-  async createDescendants(doc: string, parent: string, children: string[], descendants: object[]): Promise<Map<string, string>> {
+  /** 在 index 处创建有父子关系的一批块，-1 表示放在末尾。返回临时 ID → 实际 ID */
+  async createDescendants(doc: string, parent: string, children: string[], descendants: object[], index = -1): Promise<Map<string, string>> {
     const data = await this.http.json<{ block_id_relations?: { temporary_block_id: string; block_id: string }[] }>(
-      'POST', `${this.blockPath(doc, parent)}/descendant`, { ...edit(), user_id_type: 'open_id' }, { index: -1, children_id: children, descendants },
+      'POST', `${this.blockPath(doc, parent)}/descendant`, { ...edit(), user_id_type: 'open_id' }, { index, children_id: children, descendants },
     )
     return new Map((data.block_id_relations ?? []).map((r) => [r.temporary_block_id, r.block_id]))
   }
@@ -138,6 +139,12 @@ export class FeishuApi {
 
   private sheet = (book: string, action: string) => `/open-apis/sheets/v2/spreadsheets/${seg(book)}/${action}`
 
+  /** 表格里现在的内容，公式按原文返回 */
+  async sheetValues(book: string, sheetId: string): Promise<unknown[][]> {
+    const data = await this.http.json<{ valueRange?: { values?: unknown[][] } }>('GET', this.sheet(book, `values/${seg(sheetId)}`), { valueRenderOption: 'Formula' })
+    return data.valueRange?.values ?? []
+  }
+
   async addSheetSize(book: string, sheetId: string, majorDimension: 'ROWS' | 'COLUMNS', length: number) {
     if (length > 0) await this.http.json('POST', this.sheet(book, 'dimension_range'), {}, { dimension: { sheetId, majorDimension, length } })
   }
@@ -190,6 +197,15 @@ export class FeishuApi {
       this.http.json('POST', this.table(app, table, 'records/search'), { page_size: 500, page_token }, {}),
     )
     return items.map((r) => r.record_id)
+  }
+
+  /** 现在的字段和记录，用来判断有没有被人改过 */
+  async baseContent(app: string, table: string): Promise<unknown> {
+    const [fields, records] = [
+      await this.fields(app, table) as { field_name?: string; type?: number }[],
+      await this.all<{ record_id: string; fields?: Record<string, unknown> }>((page_token) => this.http.json('POST', this.table(app, table, 'records/search'), { page_size: 500, page_token }, {})),
+    ]
+    return [fields.map((f) => [f.field_name, f.type]), records.map((r) => [r.record_id, Object.entries(r.fields ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))])]
   }
 
   async deleteRecords(app: string, table: string, records: string[]) {

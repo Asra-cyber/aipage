@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import type { Snapshot } from './feishu/snapshot.ts'
 import type { Mode } from './format/source.ts'
 
 export interface User {
@@ -149,6 +150,11 @@ CREATE TABLE IF NOT EXISTS versions (
   updated_at INTEGER NOT NULL,
   matches INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS clouds (
+  doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+  cloud_id TEXT NOT NULL,
+  snapshot TEXT NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS comments (
   id TEXT PRIMARY KEY,
   doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -280,6 +286,17 @@ export class Store {
 
   saveVersion(docId: string, { html, updated_at, matches }: Version) {
     this.db.prepare('INSERT OR REPLACE INTO versions (doc_id, html, updated_at, matches) VALUES (?, ?, ?, ?)').run(docId, html, updated_at, matches)
+  }
+
+  /** 上次写进飞书文档的内容。换了一篇飞书文档后，之前的记录不再有用 */
+  snapshot(docId: string, cloudId: string): Snapshot | undefined {
+    const row = this.db.prepare('SELECT snapshot FROM clouds WHERE doc_id = ? AND cloud_id = ?').get(docId, cloudId) as { snapshot: string } | undefined
+    return row && JSON.parse(row.snapshot)
+  }
+
+  saveSnapshot(docId: string, cloudId: string, snapshot: Snapshot | undefined) {
+    if (snapshot) this.db.prepare('INSERT OR REPLACE INTO clouds (doc_id, cloud_id, snapshot) VALUES (?, ?, ?)').run(docId, cloudId, JSON.stringify(snapshot))
+    else this.db.prepare('DELETE FROM clouds WHERE doc_id = ?').run(docId)
   }
 
   // ── 评论 ──

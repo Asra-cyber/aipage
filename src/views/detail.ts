@@ -111,7 +111,7 @@ function publishDialog({ doc, viewer }: DetailOptions): Raw {
   return html`
 <dialog class="dialog" id="publish" data-state="${state}" aria-labelledby="publish-title">
   <button type="button" class="dialog-close" data-close aria-label="关闭">×</button>
-  <h2 id="publish-title">转成飞书文档</h2>
+  <h2 id="publish-title">${doc.cloud_url ? '飞书文档' : '转成飞书文档'}</h2>
   <section data-for="login">
     <p>登录飞书后，会在你的云空间里创建一篇飞书文档。</p>
     <div class="dialog-actions">${loginLink(viewer, `/d/${doc.id}/#publish`, 'button button-primary')}</div>
@@ -129,6 +129,7 @@ function publishDialog({ doc, viewer }: DetailOptions): Raw {
   </section>
   <section data-for="done">
     <p id="publish-summary">${outdated ? '转换之后又有修改，还没有同步到飞书文档。' : '飞书文档和这里的内容一致。'}</p>
+    <div id="publish-plan" data-outdated="${outdated ? '1' : ''}"></div>
     <p class="publish-comments" hidden></p>
     <ul class="publish-notes" id="publish-notes">${doc.cloud_notes.map((n) => html`<li>${n}</li>`)}</ul>
     <div class="dialog-actions">
@@ -136,10 +137,6 @@ function publishDialog({ doc, viewer }: DetailOptions): Raw {
       <button type="button" class="button" data-publish="" id="publish-update" ${!outdated && 'hidden'}>更新飞书文档</button>
       <a class="button button-primary" id="publish-link" href="${doc.cloud_url}" target="_blank" rel="noopener noreferrer">打开飞书文档</a>
     </div>
-  </section>
-  <section data-for="conflict">
-    <p>这篇飞书文档被修改过。更新会用这里的内容替换全文，那边的修改和评论会丢失。</p>
-    <div class="dialog-actions"><button type="button" class="button button-danger" data-publish="force">覆盖</button><button type="button" class="button button-primary" data-publish="new">另建一篇</button></div>
   </section>
   <section data-for="failed">
     <p class="alert" id="publish-error">${doc.cloud_error}</p>

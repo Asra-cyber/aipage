@@ -18,10 +18,13 @@ const EXIT_OF: Record<string, number> = {
 export class CliError extends Error {
   readonly code: string
   readonly hint: string | undefined
-  constructor(code: string, message: string, hint?: string) {
+  /** 服务随错误返回的数据，例如冲突的位置 */
+  readonly detail: Record<string, unknown>
+  constructor(code: string, message: string, hint?: string, detail: Record<string, unknown> = {}) {
     super(message)
     this.code = code
     this.hint = hint
+    this.detail = detail
   }
   get exitCode() {
     return EXIT_OF[this.code] ?? EXIT.error
@@ -85,9 +88,10 @@ export class Client {
   async request(method: string, path: string, body?: unknown): Promise<Response> {
     const res = await this.raw(method, path, body)
     if (res.ok) return res
-    const { error } = (await res.json().catch(() => ({}))) as { error?: { code: string; message: string; hint?: string } }
+    const { error } = (await res.json().catch(() => ({}))) as { error?: { code: string; message: string; hint?: string; [key: string]: unknown } }
     if (error?.code === 'AUTH_REQUIRED') throw new CliError('AUTH_REQUIRED', error.message, '运行 aipage login')
-    throw new CliError(error?.code ?? 'INTERNAL', error?.message ?? `服务返回 HTTP ${res.status}`, error?.hint)
+    const { code, message, hint, ...detail } = error ?? { code: 'INTERNAL', message: `服务返回 HTTP ${res.status}` }
+    throw new CliError(code, message, hint, detail)
   }
 
   async json<T>(method: string, path: string, body?: unknown): Promise<T> {

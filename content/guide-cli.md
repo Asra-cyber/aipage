@@ -9,7 +9,7 @@ aipage export page.html -o 成品.html   # 导出可以单独发送的 HTML 文�
 
 推荐流程：写好文件，`check` 到没有 error，再 `push`，把返回的 `web_url` 给用户看。引用的本地图片和附件会一起上传。
 
-`publish` 会在用户的飞书里创建文档，只在用户要求时运行。返回 `FEISHU_LOGIN_REQUIRED` 时，请用户在浏览器打开提示里的地址登录。返回 `CLOUD_CHANGED` 说明飞书文档被人改过，先问用户要覆盖（`--force`）还是另建一篇（`--new`）。
+`publish` 会在用户的飞书里创建文档，只在用户要求时运行。返回 `FEISHU_LOGIN_REQUIRED` 时，请用户在浏览器打开提示里的地址登录。再次运行会更新同一篇，只改有变化的段落，同事在飞书里的修改和评论会保留；想先看会改哪些地方，加 `--dry-run`。返回 `CLOUD_CHANGED` 说明有些段落两边都改过，把 `conflicts` 里的内容给用户看，问清楚用哪一边，再加 `--use here` 或 `--use feishu` 重新运行。`--force` 会整篇重写、丢掉飞书里的修改和评论，只在用户明确要求时使用。
 
 修改已有文档：`aipage get <ID> -o page.html` 取回源码，改完再 `push page.html --id <ID>`。
 

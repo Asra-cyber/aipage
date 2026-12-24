@@ -115,6 +115,58 @@ export interface Unit {
 const LIKE = 0.3
 const MAX_PAIRS = 250_000
 
+/** 从两边各取几段，配出最可能对应的：先后顺序不变，总的相似度最高 */
+function alike(before: Unit[], after: Unit[], old: number[], now: number[]): [number, number][] {
+  const [p, q] = [old.map((i) => pairsOf(before[i]!.text)), now.map((j) => pairsOf(after[j]!.text))]
+  const [n, m] = [old.length, now.length]
+  const scores = Array.from({ length: n }, (_, i) => Float64Array.from({ length: m }, (_, j) => {
+    if (before[old[i]!]!.kind !== after[now[j]!]!.kind) return 0
+    const s = likeness(p[i]!, q[j]!)
+    return s >= LIKE ? s : 0
+  }))
+  const best = Array.from({ length: n + 1 }, () => new Float64Array(m + 1))
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      const s = scores[i]![j]!
+      best[i]![j] = Math.max(best[i + 1]![j]!, best[i]![j + 1]!, s ? s + best[i + 1]![j + 1]! : 0)
+    }
+  }
+  const found: [number, number][] = []
+  for (let i = 0, j = 0; i < n && j < m; ) {
+    const s = scores[i]![j]!
+    if (s && best[i]![j] === s + best[i + 1]![j + 1]!) found.push([old[i++]!, now[j++]!])
+    else if (best[i]![j] === best[i + 1]![j]) i++
+    else j++
+  }
+  return found
+}
+
+/** 一一对应，先后顺序不变：先配 key 相同的，再配相似的，最后，同一种类两边各剩一个的也配成一对。种类不同的不配 */
+export function pairUp(before: (Unit & { key: string })[], after: (Unit & { key: string })[]): [number, number][] {
+  const out = common(before.map((u) => u.key), after.map((u) => u.key))
+  const between = (pairs: [number, number][], fill: (old: number[], now: number[]) => [number, number][]) => {
+    const all: [number, number][] = []
+    let [x, y] = [0, 0]
+    for (const [i, j] of [...pairs, [before.length, after.length] as [number, number]]) {
+      if (i > x && j > y) all.push(...fill(range(x, i), range(y, j)))
+      if (i < before.length) all.push([i, j])
+      ;[x, y] = [i + 1, j + 1]
+    }
+    return all
+  }
+  const similar = between(out, (old, now) => (old.length * now.length <= MAX_PAIRS ? alike(before, after, old, now) : []))
+  return between(similar, (old, now) => {
+    const only = (list: number[], units: Unit[], kind: string) => list.filter((i) => units[i]!.kind === kind)
+    const found = old.flatMap((i): [number, number][] => {
+      const { kind } = before[i]!
+      const match = only(now, after, kind)
+      return match.length === 1 && only(old, before, kind).length === 1 ? [[i, match[0]!]] : []
+    })
+    let floor = -1
+    return found.filter(([, j]) => j > floor && ((floor = j), true))
+  })
+}
+
 /**
  * 旧内容的每一段，现在是新内容的哪几段 [起, 止]；已经删掉的是 null。
  * 一段拆成几段时对应全部几段；换了位置但文字没变的，跟到新位置
@@ -156,7 +208,7 @@ export function align(before: Unit[], after: Unit[]): ([number, number] | null)[
       const parts = now.filter((j) => before[old[0]!]!.kind === after[j]!.kind && share(pairsOf(after[j]!.text), from) >= LIKE)
       return link(old[0]!, (parts.length ? parts : now)[0]!, (parts.length ? parts : now).at(-1)!)
     }
-    if (old.length * now.length <= MAX_PAIRS) for (const [i, j] of pair(old, now)) link(i, j)
+    if (old.length * now.length <= MAX_PAIRS) for (const [i, j] of alike(before, after, old, now)) link(i, j)
     // 找不到相似的，对应到前后两段之间剩下的新内容
     let floor = now[0]! - 1
     for (const [k, i] of old.entries()) {
@@ -174,33 +226,6 @@ export function align(before: Unit[], after: Unit[]): ([number, number] | null)[
         floor = mine.at(-1)!
       }
     }
-  }
-
-  /** 保持先后顺序，让总的相似度最高 */
-  function pair(old: number[], now: number[]): [number, number][] {
-    const [p, q] = [old.map((i) => pairsOf(before[i]!.text)), now.map((j) => pairsOf(after[j]!.text))]
-    const score = (i: number, j: number) => {
-      if (before[old[i]!]!.kind !== after[now[j]!]!.kind) return 0
-      const s = likeness(p[i]!, q[j]!)
-      return s >= LIKE ? s : 0
-    }
-    const [n, m] = [old.length, now.length]
-    const best = Array.from({ length: n + 1 }, () => new Float64Array(m + 1))
-    const scores = Array.from({ length: n }, (_, i) => Float64Array.from({ length: m }, (_, j) => score(i, j)))
-    for (let i = n - 1; i >= 0; i--) {
-      for (let j = m - 1; j >= 0; j--) {
-        const s = scores[i]![j]!
-        best[i]![j] = Math.max(best[i + 1]![j]!, best[i]![j + 1]!, s ? s + best[i + 1]![j + 1]! : 0)
-      }
-    }
-    const found: [number, number][] = []
-    for (let i = 0, j = 0; i < n && j < m; ) {
-      const s = scores[i]![j]!
-      if (s && best[i]![j] === s + best[i + 1]![j + 1]!) found.push([old[i++]!, now[j++]!])
-      else if (best[i]![j] === best[i + 1]![j]) i++
-      else j++
-    }
-    return found
   }
 }
 
