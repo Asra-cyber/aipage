@@ -53,6 +53,7 @@ npm start                      # 在项目目录里前台运行，默认 http://
 aipage guide                  # 写作说明
 aipage new page.html --template design --palette sunset
 aipage check page.html        # 检查格式，列出行号和修改建议
+aipage shot page.html         # 截图，检查文字太小、重叠、超出边界等排版问题
 aipage push page.html         # 保存并得到网页地址，连同引用的图片和附件
 aipage comments page.html     # 取回网页上的意见，--wait 等用户提完
 aipage reply <评论 ID> "改了什么"

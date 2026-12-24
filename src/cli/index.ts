@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { hostname } from 'node:os'
-import { dirname, extname, resolve } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
+import { dirname, extname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { VERSION } from '../version.ts'
+import { findBrowser, withPage } from './browser.ts'
 import { Client, CliError, EXIT } from './client.ts'
+import { INSPECT, OVERFLOW, SETTLE, slices } from './layout.ts'
 
 const HELP = `aipage ${VERSION}：写出和飞书文档一样的 HTML，并转成飞书文档；也可以自由排版
 
@@ -17,6 +20,7 @@ const HELP = `aipage ${VERSION}：写出和飞书文档一样的 HTML，并转�
   guide [feishu|free]        写作说明。不写参数时，按用户在网页上选择的方式
   new <文件>                 生成一份可以直接改的文件，--template 指定模板
   check <文件>               检查格式，列出行号和修改建议
+  shot <文件或 ID>           截图，并检查文字太小、重叠、超出边界等排版问题
 
 保存与转换
   push <文件>                保存并得到网页地址，再次提交同一个文件会更新原来的文档
@@ -60,6 +64,15 @@ const COMMAND_HELP: Record<string, string> = {
 
 返回 { ok, title, mode, problems: [{ level, message, hint, lines }], files }。
 error 必须修改，否则内容会丢失或不能转成飞书文档；warning 已经自动处理。有 error 时退出码为 4。
+`,
+  shot: `aipage shot <文件或 ID> [-o 路径] [--width 像素] [--dark]
+
+用这台电脑上的 Chrome 或 Edge 打开成品，截成图片，同时检查排版。给出文件时会先保存。
+长页面会切成几张，files 是按顺序排列的图片路径，打开就能看到效果。
+problems 列出排版问题和源码行号：流程图没画出来、图里的字太小、文字重叠或显示不全、内容超出屏幕（桌面和手机宽度都会查）、表格太窄、图片没显示、网页脚本出错。
+  -o 路径          图片路径，多张时自动加上序号。默认放在临时目录
+  --width 像素     窗口宽度，默认 1280；看手机上的效果用 390
+  --dark           深色模式
 `,
   push: `aipage push <文件> [--id ID] [--new]
 
@@ -197,7 +210,7 @@ function parse() {
         help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, json: { type: 'boolean' }, url: { type: 'string' },
         template: { type: 'string' }, mode: { type: 'string' }, style: { type: 'string' }, palette: { type: 'string' }, id: { type: 'string' }, new: { type: 'boolean' },
         force: { type: 'boolean' }, folder: { type: 'string' }, wait: { type: 'boolean' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
-        output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
+        output: { type: 'string', short: 'o' }, width: { type: 'string' }, dark: { type: 'boolean' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
       },
     })
   } catch (err) {
@@ -253,7 +266,7 @@ const docPath = (id: string, rest = '') => `/documents/${encodeURIComponent(id)}
 const openBrowser = (url: string) => execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {})
 
 const problemLines = (problems: Problem[]) =>
-  problems.map((p) => `${p.level === 'error' ? '错误' : '提示'}  第 ${p.lines.join('、')} 行：${p.message}${p.hint ? `。${p.hint}` : ''}`)
+  problems.map((p) => `${p.level === 'error' ? '错误' : '提示'}  ${p.lines.length ? `第 ${p.lines.join('、')} 行：` : ''}${p.message}${p.hint ? `。${p.hint}` : ''}`)
 
 /** 标识一个本地文件，再次提交时据此找到原来的文档 */
 const keyOf = (path: string) => createHash('sha256').update(`${hostname()}\n${resolve(path)}`).digest('hex')
@@ -339,6 +352,50 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     }
     print(result, problemLines(result.problems).join('\n') || `没有问题：《${result.title}》`)
     if (!result.ok) process.exitCode = EXIT.invalid
+  },
+
+  async shot() {
+    const ref = oneArg('文件或文档 ID')
+    const width = Number(flags.width ?? 1280)
+    if (!Number.isInteger(width) || width < 280 || width > 3000) throw new CliError('INVALID_ARGUMENT', '--width 需要 280 到 3000 之间的整数')
+    findBrowser()
+    const id = await resolveDoc(ref)
+    const { title } = await client.json<Doc>('GET', docPath(id))
+    const dir = mkdtempSync(join(tmpdir(), 'aipage-shot-'))
+    const source = join(dir, 'page.html')
+    writeFileSync(source, new Uint8Array(await (await client.request('GET', docPath(id, '/export?lines=1'))).arrayBuffer()))
+    const target = flags.output ? resolve(flags.output) : join(dir, 'page.png')
+    const files: string[] = []
+    try {
+      const problems = await withPage(pathToFileURL(source).href, { width, height: width < 600 ? 844 : 900, dark: Boolean(flags.dark) }, async (page) => {
+        await page.run(SETTLE)
+        const { height, problems, solid } = await page.run<{ height: number; problems: Problem[]; solid: [number, number][] }>(INSPECT)
+        const parts = slices(Math.min(height, 30_000), solid, 1500)
+        for (const [i, part] of parts.entries()) {
+          const { data } = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: part.top, width, height: part.height, scale: 1 } })
+          const file = parts.length > 1 ? target.replace(/(\.png)?$/i, `-${i + 1}.png`) : target.replace(/(\.png)?$/i, '.png')
+          mkdirSync(dirname(file), { recursive: true })
+          writeFileSync(file, Buffer.from(data as string, 'base64'))
+          files.push(file)
+        }
+        type Extra = { extra: number; line: number; tag: string } | null
+        const wide = (found: Extra, where: string) => {
+          if (found) problems.push({ level: 'warning', message: `${where}有内容超出屏幕 ${found.extra} 像素${found.tag ? `（<${found.tag}>）` : ''}`, hint: '用百分比或 max-width 限制宽度，长内容允许换行', lines: found.line ? [found.line] : [] })
+        }
+        wide(await page.run<Extra>(OVERFLOW), width < 600 ? '手机上' : '')
+        if (width >= 600) {
+          await page.size(390, 844)
+          await sleep(200)
+          wide(await page.run<Extra>(OVERFLOW), '手机上')
+        }
+        for (const message of new Set(page.errors)) problems.push({ level: 'warning', message: `网页脚本出错：${message}`, lines: [] })
+        return problems
+      })
+      print({ id, title, files, width, problems }, [...files, ...(problems.length ? problemLines(problems) : ['没有发现排版问题'])].join('\n'))
+    } finally {
+      // 图片放在别处时，临时目录不再有用
+      rmSync(files.some((f) => f.startsWith(dir)) ? source : dir, { recursive: true, force: true })
+    }
   },
 
   async push() {

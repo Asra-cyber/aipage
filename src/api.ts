@@ -227,7 +227,7 @@ export function privateApi(config: Config, store: Store, library: Library) {
   api.get('/documents/:id/export', async (c) => {
     const doc = find(c.get('viewer'), c.req.param('id'))
     const name = `${doc.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80)}.html`
-    return c.body(await exportHtml(library, doc), 200, {
+    return c.body(await exportHtml(library, doc, c.req.query('lines') === '1'), 200, {
       'content-type': 'text/html; charset=utf-8',
       'content-disposition': `attachment; filename="document.html"; filename*=UTF-8''${encodeURIComponent(name)}`,
     })
