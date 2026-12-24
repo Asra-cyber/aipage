@@ -27,6 +27,21 @@ jobs:
     steps:
       - uses: googleapis/release-please-action@v5
         id: release
+      - if: steps.release.outputs.pr
+        uses: actions/checkout@v7
+      - if: steps.release.outputs.pr
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: 在发版 PR 开头写上这次更新了什么
+        if: steps.release.outputs.pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ fromJSON(steps.release.outputs.pr || '{}').number }}
+        run: |
+          gh pr view "$PR" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          node scripts/release-headline.ts < "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/new.md"
+          gh pr edit "$PR" --body-file "$RUNNER_TEMP/new.md"
 
   # 这时的 Release 还是草稿，安装包传好后才公开，一键安装不会下载到不完整的版本
   release:

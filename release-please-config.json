@@ -4,7 +4,7 @@
   "include-component-in-tag": false,
   "draft": true,
   "force-tag-creation": true,
-  "pull-request-header": "合并这个 PR 就会发布新版本：创建 GitHub Release，并把命令行工具发布到 npm。",
+  "pull-request-header": "本次更新",
   "changelog-sections": [
     { "type": "feat", "section": "新功能" },
     { "type": "fix", "section": "修复" },
