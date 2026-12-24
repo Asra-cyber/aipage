@@ -68,15 +68,36 @@ for (const button of $$('[data-theme-toggle]')) {
 }
 
 // ── 复制 ──
+/** 用 http 打开服务器上的网站时，浏览器不提供剪贴板接口，改用旧的方式。返回是否成功 */
+async function copyText(text) {
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {}
+  }
+  const box = Object.assign(document.createElement('textarea'), { value: text, readOnly: true })
+  box.style.cssText = 'position:fixed;top:0;opacity:0'
+  // 弹窗打开时，弹窗外的元素不能获得焦点
+  const parent = document.querySelector('dialog[open]') ?? document.body
+  parent.append(box)
+  box.select()
+  const done = document.execCommand('copy')
+  box.remove()
+  return done
+}
+
+/** 复制不了时选中文字，按一下快捷键就能复制 */
+function selectText(element) {
+  getSelection().selectAllChildren(element)
+  return /Mac|iP/.test(navigator.platform) ? '按 ⌘C 复制' : '按 Ctrl+C 复制'
+}
+
 for (const button of $$('.copyable [data-copy]')) {
   button.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText($('code', button.parentElement).textContent)
-      button.textContent = '已复制'
-    } catch {
-      button.textContent = '复制失败'
-    }
-    setTimeout(() => (button.textContent = '复制'), 1600)
+    const code = $('code', button.parentElement)
+    button.textContent = (await copyText(code.textContent)) ? '已复制' : selectText(code)
+    setTimeout(() => (button.textContent = '复制'), 2400)
   })
 }
 
@@ -98,7 +119,7 @@ for (const sheet of $$('.sheet')) fit.observe(sheet)
 for (const button of $$('[data-copy-guide]')) {
   button.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(await api('GET', '/guide?chat=1'))
+      if (!(await copyText(await api('GET', '/guide?chat=1')))) throw new Error('浏览器不允许复制，请换用 Chrome，或通过 https 打开')
       toast('已复制。粘贴给 AI，再说你要写什么')
     } catch (err) {
       showError(err)

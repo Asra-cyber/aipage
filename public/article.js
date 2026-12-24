@@ -1,17 +1,38 @@
 // 文章内的交互：复制代码、看大图、目录高亮、Mermaid。在线浏览与离线导出共用，
 // 以普通脚本加载，这样离线网页用 file:// 打开也能运行。
 (() => {
+  // 与 app.js 里的相同。导出的网页只带这个文件，所以各放一份
+  /** 用 http 打开服务器上的网站时，浏览器不提供剪贴板接口，改用旧的方式。返回是否成功 */
+  async function copyText(text) {
+    if (navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(text)
+        return true
+      } catch {}
+    }
+    const box = Object.assign(document.createElement('textarea'), { value: text, readOnly: true })
+    box.style.cssText = 'position:fixed;top:0;opacity:0'
+    // 弹窗打开时，弹窗外的元素不能获得焦点
+    const parent = document.querySelector('dialog[open]') ?? document.body
+    parent.append(box)
+    box.select()
+    const done = document.execCommand('copy')
+    box.remove()
+    return done
+  }
+
+  /** 复制不了时选中文字，按一下快捷键就能复制 */
+  function selectText(element) {
+    getSelection().selectAllChildren(element)
+    return /Mac|iP/.test(navigator.platform) ? '按 ⌘C 复制' : '按 Ctrl+C 复制'
+  }
+
   document.addEventListener('click', async (e) => {
     const copy = e.target.closest('.code [data-copy]')
     if (copy) {
-      const text = copy.closest('.code').querySelector('code').textContent
-      try {
-        await navigator.clipboard.writeText(text)
-        copy.textContent = '已复制'
-      } catch {
-        copy.textContent = '复制失败'
-      }
-      setTimeout(() => (copy.textContent = '复制'), 1600)
+      const code = copy.closest('.code').querySelector('code')
+      copy.textContent = (await copyText(code.textContent)) ? '已复制' : selectText(code)
+      setTimeout(() => (copy.textContent = '复制'), 2400)
       return
     }
     const image = e.target.closest('img[data-zoom]')
