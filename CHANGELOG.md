@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/Asra-cyber/aipage/compare/v1.3.0...v1.3.1) (2026-12-24)
+
+
+### 修复
+
+* 展开和收起目录时，正文保持在同一个居中的位置 ([289b78b](https://github.com/Asra-cyber/aipage/commit/289b78b620ffdedefe1b8fee3b631fc4523aedd6))
+
 ## [1.3.0](https://github.com/Asra-cyber/aipage/compare/v1.2.0...v1.3.0) (2026-12-24)
 
 
