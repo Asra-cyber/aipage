@@ -108,6 +108,7 @@ describe('命令行连接别处的服务', () => {
     const t = await setup({}, { BASE_URL: HOSTED })
     try {
       const { json: started } = await t.cli(['login', '--no-wait'])
+      assert.match(started.device_code, /^[a-z0-9]{48}$/)
       const next = `aipage login --url ${t.url} --device-code ${started.device_code}`
       assert.equal(started.next, `确认后运行 ${next}`)
       const early = await t.cli(['login', '--no-wait', '--device-code', started.device_code])

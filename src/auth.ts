@@ -184,7 +184,8 @@ export class Auth {
   beginDevice() {
     prune(this.devices)
     if (this.devices.size >= MAX_PENDING) throw new Error('等待批准的登录请求过多，请稍后重试')
-    const deviceCode = randomToken()
+    // 会写进命令行，只用字母和数字：以 - 开头会被当成参数
+    const deviceCode = randomCode(48)
     const userCode = randomCode(8)
     this.devices.set(deviceCode, { userCode, openId: '', expires: Date.now() + LOGIN_SECONDS * 1000 })
     return {
