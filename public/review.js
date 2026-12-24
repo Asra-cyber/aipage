@@ -1,0 +1,312 @@
+// 阅读页的评论栏：圈选写意见，交给 AI，看改动，确认。
+(() => {
+  const $ = (selector, root = document) => root.querySelector(selector)
+  const el = (tag, props = {}, ...kids) => {
+    const node = Object.assign(document.createElement(tag), props)
+    node.append(...kids.filter((k) => k !== null && k !== undefined && k !== false))
+    return node
+  }
+  const { id } = $('#reader-actions').dataset
+  const title = $('#reader-title').textContent
+  const frame = $('#free-frame')
+  const panel = $('#review')
+  const list = $('#review-list')
+  const foot = $('#review-foot')
+  const composer = $('#composer')
+  const input = $('textarea', composer)
+  const refresh = $('#refresh')
+  const mac = /Mac|iP/.test(navigator.platform)
+  $('small', composer).textContent = mac ? '⌘ + 回车 添加' : 'Ctrl + 回车 添加'
+
+  let comments = []
+  let version = 0
+  let agent = ''
+  let active = ''
+  /** 正在写的内容：{ pick } 是新评论，{ editing } 是修改，{ replying } 是回复 */
+  let writing = null
+  let marker
+  let copied = false
+
+  // ── 正文：飞书文档直接操作页面，自由排版通过消息 ──
+  const receive = (message) => {
+    if (message.type === 'pick') compose({ pick: message.pick }, message.box)
+    if (message.type === 'open') {
+      toggle(true)
+      select(message.id, false)
+    }
+    if (message.type === 'ready') {
+      const top = Number(sessionStorage.getItem(`scroll:${id}`) ?? 0)
+      sessionStorage.removeItem(`scroll:${id}`)
+      if (top) frame.contentWindow.postMessage({ scrollTo: top }, '*')
+      mark()
+    }
+  }
+  let scrolled = 0
+  if (frame) {
+    const send = (message) => frame.contentWindow.postMessage({ aipage: message }, '*')
+    marker = { show: (marks, current) => send({ type: 'show', marks, active: current }), focus: (which) => send({ type: 'focus', id: which }), clear: () => send({ type: 'clear' }) }
+    addEventListener('message', (e) => {
+      if (e.source !== frame.contentWindow || !e.data) return
+      if (e.data.aipage) receive(e.data.aipage)
+      if (typeof e.data.scrolled === 'number') {
+        if (writing?.box) placeComposer(writing.box, e.data.scrolled - writing.from)
+        scrolled = e.data.scrolled
+      }
+    })
+  } else marker = window.createMarker($('.article'), receive)
+
+  /** 框架里的网页看不到评论内容，只知道要标出哪里 */
+  const mark = () => {
+    const shown = comments.filter((c) => c.state !== 'closed' && c.kind !== 'page' && c.text !== 'gone')
+    marker.show(shown.map(({ id, kind, quote, text, line, end_line, nth, total }) => ({ id, kind, quote, text, line, end_line, nth, total })), active)
+  }
+
+  // ── 接口 ──
+  async function call(method, path, body) {
+    const res = await fetch(`/api/v1${path}`, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body && JSON.stringify(body) })
+    const data = await res.json()
+    if (res.ok) return data
+    if (data.error?.code === 'AUTH_REQUIRED') location.href = `/login?next=${encodeURIComponent(location.pathname)}`
+    throw new Error([data.error?.message, data.error?.hint].filter(Boolean).join('。'))
+  }
+  const act = async (method, path, body) => {
+    try {
+      const result = await call(method, path, body)
+      await load()
+      return result
+    } catch (err) {
+      say(err.message)
+      return null
+    }
+  }
+  let sayTimer
+  const say = (text) => {
+    $('#toast').textContent = text
+    clearTimeout(sayTimer)
+    sayTimer = setTimeout(() => ($('#toast').textContent = ''), 4500)
+  }
+
+  let shown = ''
+  async function load() {
+    const data = await call('GET', `/documents/${id}/comments`)
+    if (version && data.version !== version) return renew()
+    version = data.version
+    const now = JSON.stringify(data)
+    if (now === shown) return
+    shown = now
+    ;({ comments, agent } = data)
+    render()
+    mark()
+  }
+
+  /** 内容有了新版本。正在写东西时不打断，由用户自己刷新 */
+  function renew() {
+    const busy = writing || $('dialog[open]') || (!frame && !getSelection().isCollapsed) || $('.palette-menu[open]')
+    if (busy) return void (refresh.hidden = false)
+    reload()
+  }
+  function reload() {
+    if (frame) sessionStorage.setItem(`scroll:${id}`, scrolled)
+    sessionStorage.setItem('switched', '内容已更新')
+    location.reload()
+  }
+  refresh.addEventListener('click', reload)
+
+  // ── 打开和收起 ──
+  function toggle(open, remember = true) {
+    document.body.classList.toggle('reviewing', open)
+    $('#review-toggle').setAttribute('aria-expanded', String(open))
+    if (remember) sessionStorage.setItem(`review:${id}`, open ? '1' : '')
+  }
+  $('#review-toggle').addEventListener('click', () => toggle(!document.body.classList.contains('reviewing')))
+  $('#review-close').addEventListener('click', () => toggle(false))
+  toggle(sessionStorage.getItem(`review:${id}`) === '1', false)
+
+  function select(which, scroll = true) {
+    active = which
+    for (const card of list.querySelectorAll('.comment')) card.classList.toggle('is-active', card.dataset.id === which)
+    const card = list.querySelector(`[data-id="${CSS.escape(which)}"]`)
+    if (!scroll) card?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    if (scroll) marker.focus(which)
+    else mark()
+  }
+
+  // ── 写意见 ──
+  const narrow = matchMedia('(max-width: 860px)')
+  function placeComposer(box, moved = 0) {
+    if (narrow.matches || !box) return composer.removeAttribute('style')
+    const base = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 }
+    const [width, height] = [composer.offsetWidth, composer.offsetHeight]
+    const left = Math.max(12, Math.min(base.left + box.right - width / 2, innerWidth - width - 12))
+    let top = base.top + box.bottom + 10 - moved
+    if (top + height > innerHeight - 12) top = Math.max(72, Math.min(base.top + box.top - height - 10 - moved, innerHeight - height - 12))
+    composer.style.left = `${left}px`
+    composer.style.top = `${top}px`
+  }
+  function compose(what, box) {
+    writing = { ...what, box, from: frame ? scrolled : scrollY }
+    composer.hidden = false
+    input.value = what.editing?.notes.at(-1).text ?? ''
+    $('.button-primary', composer).textContent = what.editing ? '保存' : what.replying ? '回复' : '添加'
+    placeComposer(box)
+    if (!box) composer.classList.add('is-centered')
+    else composer.classList.remove('is-centered')
+    fit()
+    input.focus({ preventScroll: true })
+  }
+  function stop() {
+    marker.clear()
+    composer.hidden = true
+    writing = null
+    input.value = ''
+  }
+  const fit = () => {
+    input.style.height = 'auto'
+    input.style.height = `${Math.min(input.scrollHeight + 2, 260)}px`
+  }
+  input.addEventListener('input', fit)
+  addEventListener('scroll', () => writing?.box && !frame && placeComposer(writing.box, scrollY - writing.from), { passive: true })
+  composer.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const text = input.value.trim()
+    if (!text || !writing) return input.focus()
+    const { pick, editing, replying } = writing
+    const send = $('.button-primary', composer)
+    send.disabled = true
+    try {
+      if (editing) await call('PUT', `/comments/${editing.id}`, { text })
+      else if (replying) await call('POST', `/comments/${replying.id}/replies`, { text })
+      else active = (await call('POST', `/documents/${id}/comments`, { text, ...(pick ? { pick, version } : {}) })).id
+      stop()
+      // 评论栏会盖住正文时不自动打开
+      const docked = getComputedStyle(panel).getPropertyValue('--docked').trim() === '1'
+      if (docked) toggle(true)
+      await load()
+      select(active, false)
+      if (!docked && !document.body.classList.contains('reviewing')) say('已添加。写完点上方的评论，一起交给 AI')
+    } catch (err) {
+      say(err.message)
+    }
+    send.disabled = false
+  })
+  $('[data-cancel]', composer).addEventListener('click', stop)
+  composer.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') stop()
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault()
+      composer.requestSubmit()
+    }
+  })
+  $('#review-page').addEventListener('click', (e) => compose({}, frame ? undefined : e.currentTarget.getBoundingClientRect()))
+
+  // ── 列表 ──
+  const button = (text, onclick, className = 'text-button') => el('button', { type: 'button', className, textContent: text, onclick })
+  const boxOf = (node) => (frame ? undefined : node.getBoundingClientRect())
+
+  /** 没变的部分很长时只留两头 */
+  const brief = (text, first, last) => (text.length <= 48 ? text : `${first ? '' : text.slice(0, 18)}…${last ? '' : text.slice(-18)}`)
+  function changeOf(c) {
+    if (!c.change) return null
+    if (c.change.media) return el('p', { className: 'comment-change', textContent: '图已经更新' })
+    if (!c.change.parts) return el('p', { className: 'comment-change', textContent: '这一段改动较大' })
+    const parts = c.change.parts
+    return el('p', { className: 'comment-change' }, ...parts.map(([kind, text], i) =>
+      kind === 'same' ? brief(text, i === 0, i === parts.length - 1) : el(kind === 'cut' ? 'del' : 'ins', { textContent: text })))
+  }
+
+  function cardOf(c) {
+    const card = el('li', { className: `comment is-${c.state}${c.id === active ? ' is-active' : ''}` })
+    card.dataset.id = c.id
+    const where = c.kind === 'text' ? c.quote.replace(/\s+/g, ' ') : c.label
+    const moved = c.text === 'gone' ? '原文已删掉' : c.text === 'changed' && c.kind === 'text' && !c.change ? '原文已修改' : ''
+    card.append(el('p', { className: `comment-quote${c.kind === 'text' ? '' : ' is-label'}` }, where, moved && el('i', { textContent: moved })))
+    const last = c.notes.at(-1)
+    for (const n of c.notes) {
+      card.append(el('div', { className: `comment-note is-${n.author}` }, n.author === 'ai' && el('b', { textContent: 'AI' }), el('p', { textContent: n.text })))
+      // 改动紧跟在 AI 最后一次的说明后面
+      if (n === last && n.author === 'ai') card.append(changeOf(c) ?? '')
+    }
+    if (last.author !== 'ai' && c.state !== 'draft') card.append(changeOf(c) ?? '')
+    const actions = el('div', { className: 'comment-actions' })
+    if (c.state === 'draft') {
+      actions.append(button('修改', (e) => compose({ editing: c }, boxOf(e.currentTarget))), button('删除', () => act('DELETE', `/comments/${c.id}`)))
+    } else if (c.state === 'open') {
+      actions.append(el('span', { textContent: agent === 'working' ? 'AI 正在改' : '已交给 AI' }), button('补充', (e) => compose({ replying: c }, boxOf(e.currentTarget))), button('不用改了', () => act('PUT', `/comments/${c.id}`, { closed: true })))
+    } else if (c.state === 'done') {
+      actions.append(button('可以了', () => act('PUT', `/comments/${c.id}`, { closed: true }), 'button'), button('回复', (e) => compose({ replying: c }, boxOf(e.currentTarget))))
+    } else {
+      actions.append(button('重新打开', () => act('PUT', `/comments/${c.id}`, { closed: false })), button('删除', () => act('DELETE', `/comments/${c.id}`)))
+    }
+    card.append(actions)
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('button') || !getSelection().isCollapsed) return
+      select(c.id)
+    })
+    return card
+  }
+
+  /** 没有 AI 在等的时候，用户把这段话发给任意一个 AI */
+  const promptText = () => {
+    const open = comments.filter((c) => c.state === 'open')
+    const lines = open.map((c, i) => `${i + 1}. ${c.kind === 'page' ? '全文' : `第 ${c.line} 行${c.quote ? `「${c.quote.replace(/\s+/g, ' ').slice(0, 80)}」` : `，${c.label}`}`}：${c.notes.filter((n) => n.author === 'user').at(-1).text}`)
+    return `请按我的评论修改《${title}》。\n\n能运行命令的话，运行 aipage comments ${id} 取回评论和对应的源码，改完提交，再用 aipage reply 逐条回复。\n不能运行命令的话，按下面的内容改，改完输出完整的 HTML。\n\n${lines.join('\n')}`
+  }
+
+  function footer() {
+    const count = (state) => comments.filter((c) => c.state === state).length
+    const [drafts, open, done] = ['draft', 'open', 'done'].map(count)
+    const kids = []
+    if (agent) kids.push(el('p', { className: `review-agent is-${agent}`, textContent: agent === 'waiting' ? 'AI 在等你的意见' : 'AI 正在按评论修改' }))
+    if (drafts) {
+      kids.push(button(`交给 AI（${drafts}）`, async () => {
+        copied = false
+        const sent = await act('POST', `/documents/${id}/comments/submit`)
+        if (sent && agent !== 'waiting') copied = await window.copyText(promptText())
+        render()
+      }, 'button button-primary'))
+    } else if (agent === 'waiting') {
+      kids.push(button(done ? '都可以了' : '没有意见', () => act('POST', `/documents/${id}/comments/finish`), 'button button-primary'))
+    } else if (open && !agent) {
+      kids.push(el('p', { textContent: copied ? '要说的话已经复制，粘贴给 AI 就行。' : '对 AI 说“按评论改”，或把意见发给它。' }), button(copied ? '再复制一次' : '复制意见', async () => {
+        copied = await window.copyText(promptText())
+        say(copied ? '已复制，粘贴给 AI' : '浏览器不允许复制，直接对 AI 说“按评论改”')
+        render()
+      }, 'button'))
+    } else if (done > 1) kids.push(button('全部可以', () => act('POST', `/documents/${id}/comments/finish`), 'button'))
+    foot.replaceChildren(...kids)
+  }
+
+  function render() {
+    const live = comments.filter((c) => c.state !== 'closed')
+    const closed = comments.filter((c) => c.state === 'closed')
+    const wasOpen = $('details', list)?.open
+    const top = list.scrollTop
+    list.replaceChildren(
+      live.length ? el('ul', {}, ...live.map(cardOf)) : el('p', { className: 'review-empty', textContent: closed.length ? '评论都处理完了。' : '选中正文里的文字就能提意见。图和表格，把鼠标移上去会出现“评论”。' }),
+      ...(closed.length ? [Object.assign(el('details', {}, el('summary', { textContent: `已关闭 ${closed.length}` }), el('ul', {}, ...closed.map(cardOf))), { open: Boolean(wasOpen) })] : []),
+    )
+    list.scrollTop = top
+    footer()
+    const badge = $('#review-count')
+    badge.textContent = live.length
+    badge.hidden = !live.length
+    badge.classList.toggle('is-new', live.some((c) => c.state === 'done'))
+    for (const p of document.querySelectorAll('.publish-comments')) {
+      p.textContent = `还有 ${live.length} 条评论没有处理完。`
+      p.hidden = !live.length
+    }
+  }
+
+  // ── 定时看看有没有变化 ──
+  const pause = () => (agent || comments.some((c) => c.state === 'open') ? 2500 : 6000)
+  let timer
+  const poll = async () => {
+    clearTimeout(timer)
+    if (!document.hidden) await load().catch(() => {})
+    timer = setTimeout(poll, pause())
+  }
+  document.addEventListener('visibilitychange', () => document.hidden || poll())
+  poll()
+  // 流程图画好后位置会变
+  if (!frame) addEventListener('load', () => setTimeout(mark, 800))
+})()

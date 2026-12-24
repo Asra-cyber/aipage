@@ -36,6 +36,7 @@ export interface Source {
   /** 飞书文档模式的配色 */
   palette: string
   title: string
+  titleLine: number
   cover: string
 }
 
@@ -55,6 +56,7 @@ export function readSource(input: string): Source {
     palette: meta('palette').toLowerCase(),
     cover: meta('cover'),
     title: title ? textContent(title).replace(/\s+/g, ' ').trim() : '',
+    titleLine: title ? lineOf(title) : 0,
   }
 }
 

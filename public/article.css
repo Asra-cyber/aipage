@@ -163,7 +163,6 @@ body {
 .article .chip-doc:hover { text-decoration: underline; }
 .chip-kind { margin-right: 5px; padding: 1px 5px; border-radius: 4px; background: var(--accent-soft); font-size: 12px; }
 .chip-time { padding: 1px 6px; border-radius: 4px; background: var(--bg-15); }
-.article : 1px 7px; border-radius: 4px; background: var(--bg-15); color: var(--ink); text-decoration: none; }
 
 /* ── 卡片类内容 ── */
 .placeholder { padding: 14px 18px; border: 1px dashed var(--ink-3); border-radius: 8px; font-size: 14px; scroll-margin-top: 76px; }

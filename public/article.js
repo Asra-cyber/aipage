@@ -114,6 +114,7 @@
     if (target && reveal(target)) target.scrollIntoView()
   }
   addEventListener('hashchange', revealHash)
+  document.addEventListener('aipage-reveal', (e) => reveal(e.target))
   // 地址没有变时不会触发 hashchange，例如收起后再点同一条目录
   document.addEventListener('click', (e) => {
     if (e.target.closest('a[href^="#"]')?.hash === location.hash) revealHash()

@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
 import type { Auth, Viewer } from './auth.ts'
 import { type Config, isConfigured } from './config.ts'
-import type { Doc, Settings, Store } from './db.ts'
+import type { Comment, Doc, Settings, Store } from './db.ts'
 import { ApiError } from './errors.ts'
 import { exportHtml } from './export.ts'
 import { fromMarkdown, type MarkdownDoc, toMarkdown } from './format/markdown.ts'
@@ -95,7 +96,8 @@ export function privateApi(config: Config, store: Store, library: Library) {
   /** files 里带上已有文件的摘要，命令行据此只上传新增和改过的 */
   const saved = (doc: Doc, inspection: Inspection) => {
     const have = new Map(store.assets(doc.id).map((a) => [a.ref, a.file.split('.')[0]]))
-    return { ...summary(doc, config.baseUrl), ...verdict(inspection.problems), files: inspection.files.map((ref) => ({ ref, hash: have.get(ref) ?? null })) }
+    const comments = library.review.counts(doc.id)
+    return { ...summary(doc, config.baseUrl), ...(comments ? { comments } : {}), ...verdict(inspection.problems), files: inspection.files.map((ref) => ({ ref, hash: have.get(ref) ?? null })) }
   }
 
   api.get('/me', (c) => {
@@ -150,7 +152,11 @@ export function privateApi(config: Config, store: Store, library: Library) {
   // ── 文档 ──
 
   api.get('/documents', (c) => {
-    const { query = '', mode = '' } = c.req.query()
+    const { query = '', mode = '', key } = c.req.query()
+    if (key) {
+      const doc = store.docByKey(c.get('viewer').owner, key)
+      return c.json({ documents: doc ? [summary(doc, config.baseUrl)] : [] })
+    }
     const words = query.toLowerCase().split(/\s+/).filter(Boolean)
     const docs = store.docs(c.get('viewer').owner).filter((d) => {
       const text = `${d.title} ${d.excerpt}`.toLowerCase()
@@ -230,6 +236,66 @@ export function privateApi(config: Config, store: Store, library: Library) {
     const doc = find(c.get('viewer'), c.req.param('id'))
     const { ref, file, size } = await library.saveAsset(doc, c.req.query('ref') ?? '', new Uint8Array(await c.req.arrayBuffer()))
     return c.json({ ref, file, size })
+  })
+
+  // ── 评论 ──
+
+  const comment = (viewer: Viewer, id: string): Comment => {
+    const found = store.comment(viewer.owner, id)
+    if (!found) throw new ApiError(404, 'NOT_FOUND', `没有找到评论「${id}」`, '用 aipage comments <文件或 ID> 查看待处理的评论')
+    return found
+  }
+  /** 浏览器发出的写请求一定带 Origin，命令行不带 */
+  const fromPage = (c: { req: { header: (name: string) => string | undefined } }) => c.req.header('origin') !== undefined
+  const byUser = (c: { req: { header: (name: string) => string | undefined } }) => {
+    if (!fromPage(c)) throw new ApiError(403, 'USER_ONLY', '提意见、关闭和删除评论，由用户在网页上完成', '改完后用 aipage reply 回复')
+  }
+
+  /** 网页取全部评论；agent=1 是命令行取待处理的，hash 是本地文件的摘要 */
+  api.get('/documents/:id/comments', (c) => {
+    const doc = find(c.get('viewer'), c.req.param('id'))
+    const { agent, wait, hash } = c.req.query()
+    if (agent !== '1') return c.json({ version: doc.updated_at, agent: library.review.agent(doc), comments: library.review.view(doc) })
+    const { finished, tasks } = library.review.tasks(doc, wait === '1')
+    const stale = hash && hash !== createHash('sha256').update(doc.html).digest('hex')
+    return c.json({ id: doc.id, title: doc.title, web_url: `${config.baseUrl}/d/${doc.id}/`, ...(stale ? { stale: true } : {}), finished, drafts: library.review.counts(doc.id)?.draft ?? 0, comments: tasks.map((t) => ({ ...t, notes: t.notes.map((n) => ({ ...n, at: iso(n.at) })) })) })
+  })
+
+  api.post('/documents/:id/comments', async (c) => {
+    byUser(c)
+    const doc = find(c.get('viewer'), c.req.param('id'))
+    const { text, pick, version } = await c.req.json<{ text?: string; pick?: object; version?: number }>()
+    if (pick && version !== undefined && version !== doc.updated_at) throw new ApiError(409, 'OUTDATED', '内容刚刚更新过，请刷新后重新圈选')
+    return c.json({ id: library.review.add(doc, text, pick).id })
+  })
+  api.post('/documents/:id/comments/submit', (c) => {
+    byUser(c)
+    return c.json({ submitted: library.review.submit(find(c.get('viewer'), c.req.param('id'))) })
+  })
+  api.post('/documents/:id/comments/finish', (c) => {
+    byUser(c)
+    library.review.finish(find(c.get('viewer'), c.req.param('id')))
+    return c.json({ ok: true })
+  })
+  api.post('/comments/:id/replies', async (c) => {
+    const { text } = await c.req.json<{ text?: string }>()
+    const { id, doc_id, state } = library.review.reply(comment(c.get('viewer'), c.req.param('id')), text, fromPage(c) ? 'user' : 'ai')
+    return c.json({ id, state, remaining: store.comments(doc_id).filter((x) => x.state === 'open').length })
+  })
+  api.put('/comments/:id', async (c) => {
+    byUser(c)
+    const found = comment(c.get('viewer'), c.req.param('id'))
+    const { text, closed } = await c.req.json<{ text?: string; closed?: boolean }>()
+    if (text !== undefined) library.review.edit(found, text)
+    else if (closed) library.review.close(found)
+    else library.review.reopen(found)
+    return c.json({ id: found.id })
+  })
+  api.delete('/comments/:id', (c) => {
+    byUser(c)
+    const { id } = comment(c.get('viewer'), c.req.param('id'))
+    store.deleteComment(id)
+    return c.json({ id, deleted: true })
   })
 
   api.post('/documents/:id/publish', async (c) => {

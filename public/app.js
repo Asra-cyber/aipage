@@ -87,6 +87,8 @@ async function copyText(text) {
   return done
 }
 
+window.copyText = copyText
+
 /** 复制不了时选中文字，按一下快捷键就能复制 */
 function selectText(element) {
   getSelection().selectAllChildren(element)

@@ -50,6 +50,34 @@ export interface Version {
   matches: number
 }
 
+/** draft：还没交给 AI；open：等 AI 处理；done：AI 已回复，等用户确认；closed：用户已关闭 */
+export type CommentState = 'draft' | 'open' | 'done' | 'closed'
+
+export interface Note {
+  author: 'user' | 'ai'
+  text: string
+  at: number
+}
+
+export interface Comment {
+  id: string
+  doc_id: string
+  /** 对全文、一段文字，还是一整块（图、表格）提的意见 */
+  kind: 'page' | 'text' | 'block'
+  /** 圈中的原文 */
+  quote: string
+  label: string
+  /** 对应源码的第几段到第几段。对全文提的、原文已删掉的是 -1 */
+  first: number
+  last: number
+  state: CommentState
+  /** 交给 AI 那一刻的内容，用来显示改了什么 */
+  before: { text: string; source: string } | null
+  notes: Note[]
+  created_at: number
+  updated_at: number
+}
+
 export interface Asset {
   /** 源码里写的地址，如 ./images/a.png */
   ref: string
@@ -121,6 +149,21 @@ CREATE TABLE IF NOT EXISTS versions (
   updated_at INTEGER NOT NULL,
   matches INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS comments (
+  id TEXT PRIMARY KEY,
+  doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  quote TEXT NOT NULL,
+  label TEXT NOT NULL,
+  first INTEGER NOT NULL,
+  last INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  before TEXT NOT NULL,
+  notes TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS comments_by_doc ON comments (doc_id, created_at);
 CREATE TABLE IF NOT EXISTS assets (
   doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
   ref TEXT NOT NULL,
@@ -239,6 +282,31 @@ export class Store {
     this.db.prepare('INSERT OR REPLACE INTO versions (doc_id, html, updated_at, matches) VALUES (?, ?, ?, ?)').run(docId, html, updated_at, matches)
   }
 
+  // ── 评论 ──
+
+  comments(docId: string): Comment[] {
+    return this.db.prepare('SELECT * FROM comments WHERE doc_id = ? ORDER BY created_at, id').all(docId).map(parseComment)
+  }
+
+  /** 只能读到自己文档里的评论 */
+  comment(owner: string, id: string): Comment | undefined {
+    const row = this.db.prepare('SELECT c.* FROM comments c JOIN documents d ON d.id = c.doc_id WHERE d.owner = ? AND c.id = ?').get(owner, id)
+    return row && parseComment(row)
+  }
+
+  saveComment(c: Comment) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO comments (id, doc_id, kind, quote, label, first, last, state, before, notes, created_at, updated_at)
+         VALUES (:id, :doc_id, :kind, :quote, :label, :first, :last, :state, :before, :notes, :created_at, :updated_at)`,
+      )
+      .run({ ...c, before: JSON.stringify(c.before), notes: JSON.stringify(c.notes) })
+  }
+
+  deleteComment(id: string) {
+    this.db.prepare('DELETE FROM comments WHERE id = ?').run(id)
+  }
+
   failInterrupted() {
     this.db.prepare(`UPDATE documents SET cloud_state = 'failed', cloud_error = '服务重启，转换中断，请重试' WHERE cloud_state = 'publishing'`).run()
   }
@@ -262,6 +330,11 @@ export class Store {
   close() {
     this.db.close()
   }
+}
+
+function parseComment(row: unknown): Comment {
+  const r = row as Omit<Comment, 'before' | 'notes'> & { before: string; notes: string }
+  return { ...r, before: JSON.parse(r.before), notes: JSON.parse(r.notes) }
 }
 
 function parse(row: unknown): Doc | undefined {

@@ -2,8 +2,8 @@ import type { Viewer } from '../auth.ts'
 import type { Doc } from '../db.ts'
 import { articleHeader, tocNav } from '../export.ts'
 import type { Rendered } from '../format/render.ts'
-import type { Problem, TocItem } from '../format/types.ts'
 import { html, type Raw, raw } from '../lib/html.ts'
+import type { Inspection } from '../library.ts'
 import { formatWhen, modeLabel, spineOf } from './home.ts'
 import { icon, layout, loginLink, mark, modeSwitch, paletteMenu, PRODUCT, styleMenu, type Theme, themeButton } from './layout.ts'
 
@@ -12,7 +12,7 @@ export interface DetailOptions {
   doc: Doc
   docs: Doc[]
   /** 自由排版的网页在独立的框架里显示，没有正文 */
-  article?: Rendered & { toc: TocItem[]; problems: Problem[] }
+  article?: Rendered & { inspection: Inspection }
   theme: Theme
   railClosed: boolean
   tocClosed: boolean
@@ -22,7 +22,7 @@ export interface DetailOptions {
 export function detailPage(opts: DetailOptions): string {
   const { doc, docs, article } = opts
   const at = docs.findIndex((d) => d.id === doc.id)
-  const errors = article?.problems.filter((p) => p.level === 'error') ?? []
+  const errors = article?.inspection.problems.filter((p) => p.level === 'error') ?? []
   return layout({
     title: doc.title,
     theme: opts.theme,
@@ -30,7 +30,8 @@ export function detailPage(opts: DetailOptions): string {
     bodyClass: `reader${opts.railClosed ? ' rail-closed' : ''}${article ? '' : ' reader-free'}`,
     head: html`${article?.features.includes('math') && raw('<link rel="stylesheet" href="/static/katex/katex.min.css">')}
 ${article?.features.includes('mermaid') && raw('<script src="/static/mermaid.min.js" defer></script>')}
-${article && raw('<script src="/static/article.js" defer></script>')}`,
+${article && raw('<script src="/static/article.js" defer></script><script src="/static/marker.js" defer></script>')}
+<script src="/static/review.js" defer></script>`,
     body: html`
 <aside class="rail" id="rail">
   <div class="rail-top">
@@ -48,6 +49,7 @@ ${article && raw('<script src="/static/article.js" defer></script>')}`,
     <p class="reader-title" id="reader-title">${doc.title}</p>
     <div class="reader-actions" id="reader-actions" data-id="${doc.id}">
       ${modeSwitch(doc.mode)}
+      <button type="button" class="bar-button" id="review-toggle" aria-controls="review" aria-expanded="false" title="评论">${icon('comment')}<span>评论</span><b class="count" id="review-count" hidden></b></button>
       <a class="bar-button" href="/d/${doc.id}/edit" title="编辑">${icon('edit')}<span>编辑</span></a>
       <a class="bar-button" href="/api/v1/documents/${doc.id}/export" download title="下载为可以离线打开的 HTML 文件">${icon('download')}<span>下载</span></a>
       ${!article && html`<a class="bar-button" href="/d/${doc.id}/raw" target="_blank" title="在新窗口打开">${icon('external')}<span>全屏</span></a>`}
@@ -60,18 +62,32 @@ ${article && raw('<script src="/static/article.js" defer></script>')}`,
     ? html`<div class="reader-columns with-toc">
     <main class="reader-article">
       ${errors.length > 0 && html`<p class="alert">有 ${errors.length} 处内容不符合飞书文档格式，转换前需要修改。<a href="/d/${doc.id}/edit">去修改</a></p>`}
-      <article class="article">${raw(article.cover)}${articleHeader(doc.title, html`<p class="article-meta">${formatWhen(doc.updated_at, opts.timeZone)} 修改，共 ${doc.word_count.toLocaleString('zh-CN')} 字</p>`)}${raw(article.html)}</article>
+      <article class="article">${raw(article.cover)}${articleHeader(doc.title, html`<p class="article-meta">${formatWhen(doc.updated_at, opts.timeZone)} 修改，共 ${doc.word_count.toLocaleString('zh-CN')} 字</p>`, article.inspection.cloud!.titleLine)}${raw(article.html)}</article>
       <nav class="pager" aria-label="切换文档">${pagerLink(docs[at - 1], '上一篇', 'prev')}${pagerLink(docs[at + 1], '下一篇', 'next')}</nav>
     </main>
-    ${tocNav(article.toc, opts.tocClosed)}
+    ${tocNav(article.inspection.toc, opts.tocClosed)}
+    ${reviewPanel}
   </div>`
-    : html`<iframe class="free-frame" src="/d/${doc.id}/raw" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>`}
+    : html`<div class="free-stage"><iframe class="free-frame" id="free-frame" src="/d/${doc.id}/raw?review" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>${reviewPanel}</div>`}
 </div>
 <p class="toast" id="toast" role="status"></p>
+<button type="button" class="refresh" id="refresh" hidden>内容已更新，点这里刷新</button>
+<form class="composer" id="composer" hidden>
+  <textarea rows="3" placeholder="想怎么改，或者问一个问题" aria-label="评论"></textarea>
+  <div><small></small><button type="button" class="text-button" data-cancel>取消</button><button class="button button-primary">添加</button></div>
+</form>
 ${switchDialog(doc)}
 ${article && publishDialog(opts)}`,
   })
 }
+
+/** 评论栏的内容由 review.js 填入 */
+const reviewPanel = html`
+<aside class="review" id="review" aria-label="评论">
+  <header><h2>评论</h2><button type="button" class="text-button" id="review-page">对全文提意见</button><button type="button" class="icon-button" id="review-close" aria-label="收起评论" title="收起评论">×</button></header>
+  <div class="review-list" id="review-list"></div>
+  <footer id="review-foot"></footer>
+</aside>`
 
 const pagerLink = (doc: Doc | undefined, label: string, rel: 'prev' | 'next'): Raw | undefined =>
   doc && html`<a class="pager-${rel}" rel="${rel}" href="/d/${doc.id}/"><small>${label}</small>${doc.title}</a>`
@@ -102,6 +118,7 @@ function publishDialog({ doc, viewer }: DetailOptions): Raw {
   </section>
   <section data-for="ready">
     <p>内容通过飞书开放接口逐项写入，不经过大模型，文字不会被改动。新文档只有你自己能看到。</p>
+    <p class="publish-comments" hidden></p>
     <label class="field-input">存放的文件夹（可选）<input type="url" id="publish-folder" placeholder="粘贴飞书文件夹链接，不填则放在“我的空间”" autocomplete="off"></label>
     <div class="dialog-actions"><button type="button" class="button button-primary" data-publish="">开始转换</button></div>
   </section>
@@ -112,6 +129,7 @@ function publishDialog({ doc, viewer }: DetailOptions): Raw {
   </section>
   <section data-for="done">
     <p id="publish-summary">${outdated ? '转换之后又有修改，还没有同步到飞书文档。' : '飞书文档和这里的内容一致。'}</p>
+    <p class="publish-comments" hidden></p>
     <ul class="publish-notes" id="publish-notes">${doc.cloud_notes.map((n) => html`<li>${n}</li>`)}</ul>
     <div class="dialog-actions">
       <button type="button" class="button" data-publish="new">另建一篇</button>

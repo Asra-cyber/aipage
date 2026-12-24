@@ -63,7 +63,7 @@ export function freeText(source: Source): string {
 }
 
 /** 拼成一个完整的网页：放入预设风格，把本地文件换成 resolve 给出的地址。会直接修改 source */
-export function assembleFree(source: Source, resolve: (ref: string) => string | undefined, extraHead = ''): string {
+export function assembleFree(source: Source, resolve: (ref: string) => string | undefined, extraHead = '', lines = false): string {
   const swap = (ref: string) => (isLocalRef(ref) ? resolve(ref) : undefined) ?? ref
   const swapCss = (css: string) => css.replace(CSS_URL, (whole, a?: string, b?: string, c?: string) => {
     const ref = (a ?? b ?? c)!.trim()
@@ -71,6 +71,7 @@ export function assembleFree(source: Source, resolve: (ref: string) => string | 
     return next === ref ? whole : `url("${next}")`
   })
   for (const el of descendants(source.root)) {
+    if (lines && lineOf(el)) el.attrs.push({ name: 'data-line', value: String(lineOf(el)) })
     for (const a of el.attrs) {
       if (a.name === 'style') a.value = swapCss(a.value)
       else if (fileAttrs(el).includes(a.name)) a.value = swap(a.value.trim())

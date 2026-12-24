@@ -24,6 +24,10 @@ const HELP = `aipage ${VERSION}：写出和飞书文档一样的 HTML，并转�
   switch <ID> <feishu|free>  在飞书文档和自由排版之间切换
   export <文件或 ID>         导出可以单独打开的 HTML 文件
 
+按评论修改
+  comments <文件或 ID>       取回用户在网页上提的意见，--wait 等用户提完
+  reply <评论 ID> <说明>     改完后回复，说明改了什么
+
 管理
   list                       列出文档
   get <ID>                   取回 HTML 源码
@@ -74,6 +78,20 @@ error 必须修改，否则内容会丢失或不能转成飞书文档；warning 
   --timeout 秒     最长等待时间，默认 300
 
 返回的 cloud.url 是飞书文档链接，cloud.notes 是没能写进去的内容。
+`,
+  comments: `aipage comments <文件或 ID> [--wait] [--timeout 秒]
+
+取回用户在网页上圈出来、并且点了“交给 AI”的意见。每条有 id、quote（圈中的原文）、where、lines（行号）、source（那一段源码）和 notes（往来的话，按时间排列）。
+  --wait           没有意见时一直等，直到用户点“交给 AI”
+  --timeout 秒     最长等多久，默认 1800
+
+finished 为 true 表示用户没有别的意见了。stale 为 true 表示网页上的内容和本地文件不同，先用 aipage get <ID> -o <文件> --force 取回再改。
+改完先 push，再对每一条运行 aipage reply。
+`,
+  reply: `aipage reply <评论 ID> <说明>
+
+回复一条意见，说明改了什么，或回答用户的问题。回复之后由用户在网页上确认和关闭。说明写 - 表示从标准输入读取。
+返回的 remaining 是还没有回复的条数。
 `,
   switch: `aipage switch <ID> <feishu|free> [--palette 配色] [--style 风格] [--use content|layout]
 
@@ -127,6 +145,23 @@ interface Doc {
   updated_at: string
   cloud: { state: 'none' | 'publishing' | 'ready' | 'failed'; url?: string; outdated?: boolean; stage?: string; progress?: number; error?: string; notes?: string[] }
 }
+interface Task {
+  id: string
+  quote: string
+  where: string
+  lines: number[]
+  source: string
+  notes: { author: 'user' | 'ai'; text: string; at: string }[]
+}
+interface Tasks {
+  id: string
+  title: string
+  web_url: string
+  stale?: boolean
+  finished: boolean
+  drafts: number
+  comments: Task[]
+}
 interface Saved extends Doc {
   ok: boolean
   problems: Problem[]
@@ -149,7 +184,7 @@ function parse() {
       options: {
         help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, json: { type: 'boolean' }, url: { type: 'string' },
         template: { type: 'string' }, mode: { type: 'string' }, style: { type: 'string' }, palette: { type: 'string' }, id: { type: 'string' }, new: { type: 'boolean' },
-        force: { type: 'boolean' }, folder: { type: 'string' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
+        force: { type: 'boolean' }, folder: { type: 'string' }, wait: { type: 'boolean' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
         output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
       },
     })
@@ -195,10 +230,19 @@ const openBrowser = (url: string) => execFile(process.platform === 'darwin' ? 'o
 const problemLines = (problems: Problem[]) =>
   problems.map((p) => `${p.level === 'error' ? '错误' : '提示'}  第 ${p.lines.join('、')} 行：${p.message}${p.hint ? `。${p.hint}` : ''}`)
 
+/** 标识一个本地文件，再次提交时据此找到原来的文档 */
+const keyOf = (path: string) => createHash('sha256').update(`${hostname()}\n${resolve(path)}`).digest('hex')
+
+function timeoutOf(fallback: number): number {
+  const value = Number(flags.timeout ?? fallback)
+  if (!Number.isInteger(value) || value <= 0) throw new CliError('INVALID_ARGUMENT', '--timeout 需要正整数')
+  return value * 1000
+}
+
 /** 保存文件，并上传新增或改过的图片和附件 */
 async function push(path: string): Promise<Saved> {
   const html = readInput(path)
-  const key = path === '-' || flags.new ? '' : createHash('sha256').update(`${hostname()}\n${resolve(path)}`).digest('hex')
+  const key = path === '-' || flags.new ? '' : keyOf(path)
   const saved = await (flags.id ? client.json<Saved>('PUT', docPath(flags.id), { html }) : client.json<Saved>('POST', '/documents', { html, key }))
   const base = path === '-' ? process.cwd() : dirname(resolve(path))
   for (const file of saved.files) {
@@ -280,11 +324,10 @@ const COMMANDS: Record<string, () => Promise<void>> = {
 
   async publish() {
     const ref = oneArg('文件或文档 ID')
-    const timeout = Number(flags.timeout ?? 300)
-    if (!Number.isInteger(timeout) || timeout <= 0) throw new CliError('INVALID_ARGUMENT', '--timeout 需要正整数')
+    const timeout = timeoutOf(300)
     const id = await resolveDoc(ref)
     let doc = await client.json<Doc>('POST', docPath(id, '/publish'), { as_new: Boolean(flags.new), force: Boolean(flags.force), folder: flags.folder })
-    const deadline = Date.now() + timeout * 1000
+    const deadline = Date.now() + timeout
     while (doc.cloud.state === 'publishing' && !flags['no-wait']) {
       if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${doc.cloud.stage} ${doc.cloud.progress}%`)
       if (Date.now() > deadline) throw new CliError('TIMEOUT', '等待超时，转换仍在后台继续', `稍后再运行 aipage publish ${id}`)
@@ -295,6 +338,47 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     if (doc.cloud.state === 'failed') throw new CliError('PUBLISH_FAILED', `转换失败：${doc.cloud.error}`, `aipage publish ${id}`)
     const { title, web_url, cloud } = doc
     print({ id, title, web_url, cloud }, cloud.state === 'publishing' ? '已提交，正在后台转换' : [`《${title}》`, cloud.url, ...(cloud.notes ?? [])].join('\n'))
+  },
+
+  async comments() {
+    const ref = oneArg('文件或文档 ID')
+    const timeout = timeoutOf(1800)
+    const file = isId(ref) ? undefined : readInput(ref)
+    const id = file === undefined ? ref : (await client.json<{ documents: Doc[] }>('GET', `/documents?key=${keyOf(ref)}`)).documents[0]?.id
+    if (!id) throw new CliError('NOT_FOUND', `这个文件还没有提交过：${ref}`, `先运行 aipage push ${ref}，或写文档 ID`)
+    const query = new URLSearchParams({ agent: '1', ...(flags.wait ? { wait: '1' } : {}), ...(file === undefined ? {} : { hash: createHash('sha256').update(file).digest('hex') }) })
+    const fetchTasks = () => client.json<Tasks>('GET', docPath(id, `/comments?${query}`))
+    let result = await fetchTasks()
+    if (flags.wait && !result.comments.length) {
+      if (process.stderr.isTTY) process.stderr.write(`等用户在 ${result.web_url} 提意见\n`)
+      for (const deadline = Date.now() + timeout; !result.comments.length && !result.finished; ) {
+        if (Date.now() > deadline) throw new CliError('TIMEOUT', '用户还没有提交意见', `aipage comments ${ref} --wait`)
+        await sleep(2000)
+        try {
+          result = await fetchTasks()
+        } catch (err) {
+          // 等待期间服务重启或网络断开，恢复后继续
+          if (!(err instanceof CliError && err.code === 'SERVICE_UNAVAILABLE')) throw err
+        }
+      }
+    }
+    const next = result.stale && result.comments.length ? `网页上的内容和本地文件不同，先运行 aipage get ${id} -o ${ref} --force 取回，再修改`
+      : result.comments.length ? '改完先提交，再对每一条运行 aipage reply <评论 ID> "说明"'
+      : result.finished ? '用户没有别的意见了'
+      : result.drafts ? `用户还有 ${result.drafts} 条没有交给 AI，请用户在网页上点“交给 AI”` : '没有待处理的意见'
+    const lines = result.comments.flatMap((t) => [
+      `${t.id}  ${t.where}${t.lines.length ? `，第 ${t.lines.join('–')} 行` : ''}${t.quote ? `：「${t.quote.replace(/\s+/g, ' ').slice(0, 60)}」` : ''}`,
+      ...t.notes.map((n) => `          ${n.author === 'ai' ? 'AI：' : ''}${n.text.replaceAll('\n', '\n          ')}`),
+    ])
+    print({ ...result, next }, [...lines, next].join('\n'))
+  },
+
+  async reply() {
+    const [id, words] = args
+    if (!id || !words || args.length > 2) throw new CliError('INVALID_ARGUMENT', '需要指定评论 ID 和说明，说明用引号括起来', 'aipage reply --help')
+    const text = words === '-' ? readFileSync(0, 'utf8') : words
+    const result = await client.json<{ id: string; remaining: number }>('POST', `/comments/${encodeURIComponent(id)}/replies`, { text })
+    print(result, `已回复${result.remaining ? `，还有 ${result.remaining} 条没有回复` : '，全部回复完了'}`)
   },
 
   async switch() {

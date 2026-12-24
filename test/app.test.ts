@@ -37,7 +37,7 @@ describe('本机模式', () => {
     using(async (t) => {
       assert.match(await (await t.request('/')).text(), /登录飞书/)
       const { json: doc } = await t.api('POST', '/documents', { html: page('<p>内容</p>') })
-      assert.match(await (await t.request(`/d/${doc.id}/`)).text(), /<p>内容<\/p>/)
+      assert.match(await (await t.request(`/d/${doc.id}/`)).text(), /<p data-line="1">内容<\/p>/)
       assert.equal((await t.api('GET', '/me')).json.feishu, null)
       assert.equal((await t.login(`/d/${doc.id}/`)).headers.get('location'), `/d/${doc.id}/`)
       assert.ok(!t.jar.has('session'))

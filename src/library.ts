@@ -20,6 +20,7 @@ import { sampleDocs, SAMPLES_DIR, STYLES } from './free/presets.ts'
 import { randomCode } from './lib/crypto.ts'
 import { extensionOf, mimeOf } from './lib/files.ts'
 import { decodeDataUrl, downloadImage, imageSize, MAX_FILE_BYTES, MAX_IMAGE_BYTES, prepareImage } from './media.ts'
+import { Review } from './review/review.ts'
 import { toFeishu } from './switch/to-feishu.ts'
 import { toFree } from './switch/to-free.ts'
 
@@ -60,6 +61,7 @@ const GONE = new Set([1770002, 1770003, 1770032])
 
 /** 用户的文档：保存、预览、导出，以及转成飞书文档 */
 export class Library {
+  readonly review: Review
   private readonly config: Config
   private readonly store: Store
   private readonly auth: Auth
@@ -70,6 +72,7 @@ export class Library {
     this.config = config
     this.store = store
     this.auth = auth
+    this.review = new Review(store)
     store.failInterrupted()
   }
 
@@ -99,6 +102,7 @@ export class Library {
     if (existing) {
       // 换了写作方式的内容会整篇替换，先留下原来的那一版
       if (existing.mode !== mode) this.store.saveVersion(existing.id, { html: existing.html, updated_at: existing.updated_at, matches: 0 })
+      this.review.follow(existing, html)
       if (existing.html !== html) this.store.updateDoc(existing.id, { ...content, updated_at: Math.max(now, existing.updated_at + 1) })
       await this.pruneAssets(existing.id, [...inspection.files, ...this.otherFiles(existing.id)])
       this.drafts.delete(existing.id)
@@ -151,6 +155,7 @@ export class Library {
     const keep = (html: string) => (look ? setMeta(html, to === 'free' ? 'style' : 'palette', look) : html)
     const swap = (html: string, updated_at: number, lost: string[]) => {
       const { mode, style, title, text } = this.inspect(html)
+      this.review.follow(doc, html)
       this.store.updateDoc(doc.id, { html, mode, style, title, excerpt: text.replace(/\s+/g, ' ').trim().slice(0, 140), word_count: countWords(text), updated_at })
       this.store.saveVersion(doc.id, { html: doc.html, updated_at: doc.updated_at, matches: updated_at })
       this.drafts.delete(doc.id)
@@ -254,7 +259,7 @@ export class Library {
   // ───────────────────────── 显示 ─────────────────────────
 
   /** 飞书文档模式的正文。inline 时素材直接写进网页，可以离线打开 */
-  async article(doc: Doc, opts: { inline?: boolean; draft?: boolean } = {}): Promise<Rendered & { inspection: Inspection }> {
+  async article(doc: Doc, opts: { inline?: boolean; draft?: boolean; lines?: boolean } = {}): Promise<Rendered & { inspection: Inspection }> {
     const inspection = this.inspect(this.htmlOf(doc, Boolean(opts.draft)))
     const data = opts.inline ? await this.dataUrls(doc.id) : undefined
     const assets = new Map(this.store.assets(doc.id).map((a) => [a.ref, a]))
@@ -262,14 +267,14 @@ export class Library {
       const a = assets.get(ref)
       return a && { url: data ? (data.get(ref) ?? '') : `/d/${doc.id}/assets/${a.file}`, size: a.size, width: a.width || undefined, height: a.height || undefined }
     }
-    return { ...renderCloudDoc(inspection.cloud!, { timeZone: this.config.timeZone, asset }), inspection }
+    return { ...renderCloudDoc(inspection.cloud!, { timeZone: this.config.timeZone, asset, lines: opts.lines }), inspection }
   }
 
   /** 自由排版模式的完整网页，素材都写在里面 */
-  async freePage(doc: Doc, opts: { draft?: boolean; extraHead?: string; mermaid?: string } = {}): Promise<string> {
+  async freePage(doc: Doc, opts: { draft?: boolean; extraHead?: string; mermaid?: string; lines?: boolean } = {}): Promise<string> {
     const data = await this.dataUrls(doc.id)
     const html = this.htmlOf(doc, Boolean(opts.draft))
-    return assembleFree(readSource(html), (ref) => data.get(ref), (opts.extraHead ?? '') + (needsMermaid(html) ? (opts.mermaid ?? '') : ''))
+    return assembleFree(readSource(html), (ref) => data.get(ref), (opts.extraHead ?? '') + (needsMermaid(html) ? (opts.mermaid ?? '') : ''), opts.lines)
   }
 
   // ───────────────────────── 转成飞书文档 ─────────────────────────

@@ -282,11 +282,11 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     const doc = docOf(c)
     if (!doc) return c.redirect('/')
     const viewer = c.get('viewer')
-    const article = doc.mode === 'feishu' ? await library.article(doc) : undefined
+    const article = doc.mode === 'feishu' ? await library.article(doc, { lines: true }) : undefined
     return c.html(
       detailPage({
         viewer, doc, docs: store.docs(viewer.owner), theme: themeOf(c), railClosed: getCookie(c, 'rail') === 'closed', tocClosed: getCookie(c, 'toc') === 'closed', timeZone: config.timeZone,
-        ...(article ? { article: { ...article, toc: article.inspection.toc, problems: article.inspection.problems } } : {}),
+        article,
       }),
     )
   })
@@ -302,7 +302,14 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     if (!doc) return c.notFound()
     const draft = c.req.query('draft') !== undefined
     const thumb = c.req.query('thumb') !== undefined
-    if (library.modeOf(doc, draft) === 'free') return freeHtml(c, await library.freePage(doc, { draft, extraHead: thumb ? THUMB_CSS : FREE_PREVIEW, mermaid: thumb ? '' : `<script src="/static/mermaid.min.js"></script><script>${MERMAID_START}</script>` }))
+    const review = c.req.query('review') !== undefined
+    if (library.modeOf(doc, draft) === 'free') {
+      return freeHtml(c, await library.freePage(doc, {
+        draft, lines: review,
+        extraHead: thumb ? THUMB_CSS : FREE_PREVIEW + (review ? '<script src="/static/marker.js" data-frame></script>' : ''),
+        mermaid: thumb ? '' : `<script src="/static/mermaid.min.js"></script><script>${MERMAID_START}</script>`,
+      }))
+    }
     const article = await library.article(doc, { draft })
     return c.html(standalonePage(article.inspection.title, article, article.inspection.toc, linkedHead(article.features, article.inspection.style, thumb), themeOf(c)))
   })

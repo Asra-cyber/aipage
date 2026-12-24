@@ -134,6 +134,8 @@ export interface TocItem {
 
 export interface CloudDoc {
   title: string
+  /** 标题在源码里的行号 */
+  titleLine: number
   /** 封面图片的地址，没有时为空 */
   cover: string
   palette: string

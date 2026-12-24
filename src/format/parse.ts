@@ -66,11 +66,12 @@ export function parseCloudDoc(source: Source, timeZone: string): CloudDoc {
   const parser = new Parser(source, timeZone)
   let roots = parser.flow(source.body.childNodes)
   const first = parser.blocks.get(roots[0] ?? '')
-  let title = source.title
+  let { title, titleLine } = source
   if (first?.block_type === Type.Heading1 && !first.children.length) {
     const text = plainText(first.text).trim()
     if (!title || title === text) {
       if (title) parser.report('warning', first.local.line, '标题已经取自 <title>，去掉了正文开头重复的 <h1>')
+      if (!title) titleLine = first.local.line
       title = text
       roots = roots.slice(1)
       parser.blocks.delete(first.block_id)
@@ -84,7 +85,7 @@ export function parseCloudDoc(source: Source, timeZone: string): CloudDoc {
   parser.checkNesting(roots)
   parser.checkLinks()
   parser.problems.sort((a, b) => Number(b.level === 'error') - Number(a.level === 'error') || a.lines[0]! - b.lines[0]!)
-  return { title: (title || UNTITLED).slice(0, 800), cover: source.cover, palette: paletteOf(source.palette).name, roots, blocks: parser.blocks, problems: parser.problems }
+  return { title: (title || UNTITLED).slice(0, 800), titleLine, cover: source.cover, palette: paletteOf(source.palette).name, roots, blocks: parser.blocks, problems: parser.problems }
 }
 
 class Parser {

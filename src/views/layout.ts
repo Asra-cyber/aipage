@@ -17,6 +17,7 @@ const ICONS = {
   external: '<path d="M8 5H5v10h10v-3M11 4h5v5M16 4l-7 7"/>',
   trash: '<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.600L14 6"/>',
   back: '<path d="M12 4 6 10l6 6"/>',
+  comment: '<path d="M3.500 4.500h13v9.500H9L5.500 17v-3h-2z"/>',
 } as const
 
 export const icon = (name: keyof typeof ICONS) =>
