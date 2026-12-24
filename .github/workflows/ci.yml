@@ -62,6 +62,18 @@ jobs:
           sh deploy.sh
           ~/.aipage/service restart
           ~/.aipage/service logs | grep 已启动
+      - name: 更新到最新发布的版本
+        run: |
+          app=~/.aipage/app/node_modules/aipage-server/package.json
+          sed -i 's/"version": "[^"]*"/"version": "0.0.1"/' "$app"
+          ~/.aipage/service update | tee /tmp/out
+          grep "从 0.0.1 更新到" /tmp/out
+          grep 部署完成 /tmp/out
+          latest=$(curl -s http://localhost:3780/api/v1/health | node -p "JSON.parse(require('fs').readFileSync(0)).version")
+          test "$latest" != 0.0.1
+          sh deploy.sh
+      - name: 卸载后文档还在
+        run: |
           ~/.aipage/service uninstall
           if curl -sf http://localhost:3780/api/v1/health; then exit 1; fi
           test -f ~/.aipage/data/library.db

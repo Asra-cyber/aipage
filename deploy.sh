@@ -30,7 +30,7 @@ main() {
     npm pack --silent --pack-destination "$work" >/dev/null
   else
     say "下载 aipage"
-    curl -fsSL -o "$work/aipage-server.tgz" https://github.com/Asra-cyber/aipage/releases/latest/download/aipage-server.tgz || stop "下载失败，请检查能否访问 github.com 后重试"
+    curl -fsSL --connect-timeout 10 --speed-limit 1024 --speed-time 20 --retry 2 -o "$work/aipage-server.tgz" https://github.com/Asra-cyber/aipage/releases/latest/download/aipage-server.tgz || stop "下载失败，请检查能否访问 github.com 后重试"
   fi
 
   say "安装到 $home"
@@ -52,6 +52,7 @@ main() {
   url=$(sed -n 's/^BASE_URL=//p' "$home/server.env")
   if "$home/service" status >/dev/null 2>&1; then
     say "部署完成：$url"
+    echo "以后更新运行 $home/service update"
   else
     say "已安装到 $home，用上面的命令启动后打开 $url"
   fi

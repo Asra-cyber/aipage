@@ -1,5 +1,5 @@
-/** 安装和管理后台服务，以及连接飞书应用。安装由 deploy.sh 完成，日常用 ~/.aipage/service <status|connect|restart|logs|uninstall> */
-import { execFile } from 'node:child_process'
+/** 安装和管理后台服务，以及连接飞书应用。安装由 deploy.sh 完成，日常用 ~/.aipage/service <status|update|connect|restart|logs|uninstall> */
+import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -10,6 +10,7 @@ import { isConfigured, isLocal, loadConfig, saveCredentials } from './config.ts'
 import { type Daemon, daemonFor } from './daemon.ts'
 import { FeishuApp } from './feishu/app.ts'
 import { requestApp, waitForApp } from './feishu/connect.ts'
+import { VERSION } from './version.ts'
 
 const HOME = process.env.AIPAGE_HOME ?? join(homedir(), '.aipage')
 const ENV_FILE = join(HOME, 'server.env')
@@ -99,6 +100,18 @@ async function connect(): Promise<boolean> {
   return fresh
 }
 
+const REPO = 'Asra-cyber/aipage'
+
+/** 和安装时一样用 curl 访问 GitHub，这样用户设置的代理也会生效 */
+const latestVersion = () =>
+  new Promise<string>((done, fail) => {
+    execFile('curl', ['-fsSLI', '--connect-timeout', '10', '--max-time', '20', '--retry', '2', '-o', '/dev/null', '-w', '%{url_effective}', `https://github.com/${REPO}/releases/latest`], (err, stdout) => {
+      const version = stdout?.match(/\/tag\/v([\w.-]+)$/)?.[1]
+      if (err || !version) fail(new Error('查询不到最新版本，请检查能否访问 github.com 后重试'))
+      else done(version)
+    })
+  })
+
 const COMMANDS: Record<string, () => Promise<void>> = {
   /** 只写配置，不安装后台服务 */
   async init() {
@@ -117,6 +130,17 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     await daemon.install()
     await start(daemon)
     await status()
+  },
+  /** 重新运行安装脚本来更新，文档、配置和飞书应用都会保留 */
+  async update() {
+    const latest = await latestVersion()
+    if (latest === VERSION) return console.log(`已经是最新版本 ${VERSION}`)
+    console.log(`从 ${VERSION} 更新到 ${latest}`)
+    const script = `set -e; script=$(curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 https://raw.githubusercontent.com/${REPO}/v${latest}/deploy.sh); printf '%s\\n' "$script" | sh`
+    // 不在项目目录里运行，否则安装脚本会改为安装当前代码
+    const child = spawn('sh', ['-c', script], { cwd: HOME, stdio: 'inherit', env: { ...process.env, AIPAGE_SKIP_FEISHU: '1' } })
+    process.exitCode = await new Promise<number>((done) => child.on('close', (code) => done(code ?? 1)))
+    if (process.exitCode) console.error('更新没有完成，原来的版本不受影响，可以稍后重试')
   },
   async restart() {
     if (!daemon?.installed()) throw new Error('后台服务还没有安装，先运行部署脚本')
@@ -145,7 +169,7 @@ const COMMANDS: Record<string, () => Promise<void>> = {
 
 const command = COMMANDS[process.argv[2] ?? '']
 if (!command) {
-  console.error('用法：service <status|connect|restart|logs|uninstall>')
+  console.error('用法：service <status|update|connect|restart|logs|uninstall>')
   process.exitCode = 2
 } else {
   await command().catch((err: Error) => {

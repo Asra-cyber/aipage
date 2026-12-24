@@ -20,11 +20,12 @@ curl -fsSL https://raw.githubusercontent.com/Asra-cyber/aipage/main/deploy.sh | 
 
 脚本会装好网站和后台服务，然后打开飞书的确认页。点一次确认，就自动创建好飞书应用、开通需要的权限，接着授权登录就能用了。
 
-这条命令安装最新发布的版本。想用当前代码，在项目目录运行 `sh deploy.sh`。重复运行就是更新，文档和配置会保留。第一次打开时有两篇示例文档，不需要可以删掉。写作和预览不需要登录；暂时不想连接飞书，加上 `AIPAGE_SKIP_FEISHU=1`，以后点网页上的「登录飞书」再连接。
+这条命令安装最新发布的版本。想用当前代码，在项目目录运行 `sh deploy.sh`。第一次打开时有两篇示例文档，不需要可以删掉。写作和预览不需要登录；暂时不想连接飞书，加上 `AIPAGE_SKIP_FEISHU=1`，以后点网页上的「登录飞书」再连接。
 
 服务安装在 `~/.aipage/`：`server.env` 是配置，`data/` 是数据，`server.log` 是日志，`app/` 是程序。
 
 ```bash
+~/.aipage/service update       # 更新到最新版本，文档、配置和飞书应用都会保留
 ~/.aipage/service status       # 还有 connect（连接飞书）、restart、logs、uninstall
 npm start                      # 在项目目录里前台运行，默认 http://localhost:3000
 ```
