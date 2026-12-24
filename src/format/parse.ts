@@ -15,7 +15,7 @@ export const MAX_REQUEST_BLOCKS = 1000
 export const MAX_REQUEST_IMAGES = 20
 const PAGE_WIDTH = 820
 
-const INLINE = new Set([
+export const INLINE = new Set([
   'a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'del', 'dfn', 'em', 'font', 'i', 'input', 'ins', 'kbd', 'label', 'latex', 'mark', 'q', 's',
   'samp', 'small', 'span', 'strike', 'strong', 'sub', 'sup', 'time', 'tt', 'u', 'var', 'wbr',
 ])
@@ -697,7 +697,7 @@ const hasBlocksExceptBox = (el: Element) => childElements(el).some((c) => c.tagN
 const CJK = '\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef\\u3000-\\u303f\\u2018-\\u201d'
 const WRAPPED = new RegExp(`(?<=[${CJK}])[ \\t]*\\r?\\n[ \\t]*(?=[${CJK}])`, 'g')
 /** 合并空白；中文之间因为源码换行产生的空格去掉 */
-const collapse = (text: string) => text.replace(WRAPPED, '').replace(/[ \t\r\n\f]+/g, ' ')
+export const collapse = (text: string) => text.replace(WRAPPED, '').replace(/[ \t\r\n\f]+/g, ' ')
 
 /** 去掉段首段尾和换行两侧的空格，合并样式相同的相邻文字 */
 function tidy(elements: TextElement[]): TextElement[] {

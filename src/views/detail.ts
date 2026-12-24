@@ -5,7 +5,7 @@ import type { Rendered } from '../format/render.ts'
 import type { Problem, TocItem } from '../format/types.ts'
 import { html, type Raw, raw } from '../lib/html.ts'
 import { formatWhen, modeLabel, spineOf } from './home.ts'
-import { icon, layout, loginLink, mark, paletteMenu, PRODUCT, type Theme, themeButton } from './layout.ts'
+import { icon, layout, loginLink, mark, modeSwitch, paletteMenu, PRODUCT, styleMenu, type Theme, themeButton } from './layout.ts'
 
 export interface DetailOptions {
   viewer: Viewer
@@ -46,12 +46,13 @@ ${article && raw('<script src="/static/article.js" defer></script>')}`,
     <button type="button" class="icon-button" data-rail-toggle aria-controls="rail" aria-label="显示或隐藏文档列表" title="显示或隐藏文档列表">${icon('menu')}</button>
     <p class="reader-title" id="reader-title">${doc.title}</p>
     <div class="reader-actions" id="reader-actions" data-id="${doc.id}">
+      ${modeSwitch(doc.mode)}
       <a class="bar-button" href="/d/${doc.id}/edit" title="编辑">${icon('edit')}<span>编辑</span></a>
       <a class="bar-button" href="/api/v1/documents/${doc.id}/export" download title="下载为可以离线打开的 HTML 文件">${icon('download')}<span>下载</span></a>
       ${!article && html`<a class="bar-button" href="/d/${doc.id}/raw" target="_blank" title="在新窗口打开">${icon('external')}<span>全屏</span></a>`}
-      ${article && paletteMenu(doc.style)}
+      ${article ? paletteMenu(doc.style) : styleMenu(doc.style)}
       ${themeButton}
-      ${article && html`<button type="button" class="button button-primary" id="publish-open">${doc.cloud_url ? '飞书文档' : '转成飞书文档'}</button>`}
+      ${article && html`<button type="button" class="button button-primary" id="publish-open">${doc.cloud_url ? '打开' : '转成'}飞书<i>文档</i></button>`}
     </div>
   </header>
   ${article
@@ -65,12 +66,26 @@ ${article && raw('<script src="/static/article.js" defer></script>')}`,
   </div>`
     : html`<iframe class="free-frame" src="/d/${doc.id}/raw" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>`}
 </div>
+<p class="toast" id="toast" role="status"></p>
+${switchDialog(doc)}
 ${article && publishDialog(opts)}`,
   })
 }
 
 const pagerLink = (doc: Doc | undefined, label: string, rel: 'prev' | 'next'): Raw | undefined =>
   doc && html`<a class="pager-${rel}" rel="${rel}" href="/d/${doc.id}/"><small>${label}</small>${doc.title}</a>`
+
+/** 切换之后内容又改过时，由用户决定用哪一版 */
+const switchDialog = (doc: Doc): Raw => html`
+<dialog class="dialog" id="switch" aria-labelledby="switch-title">
+  <button type="button" class="dialog-close" data-close aria-label="关闭">×</button>
+  <h2 id="switch-title">切换成${doc.mode === 'feishu' ? '自由排版' : '飞书文档'}</h2>
+  <p>上次切换之后，这篇内容又改过。</p>
+  <div class="switch-choices">
+    <button type="button" data-use="content"><b>按现在的内容重新排版</b><small>保留刚才的修改，之前的${doc.mode === 'feishu' ? '自由排版' : '飞书文档'}版本会被替换</small></button>
+    <button type="button" data-use="layout"><b>用切换之前的那一版</b><small>不含刚才的修改。改过的这一版会留着，还能切回来</small></button>
+  </div>
+</dialog>`
 
 /** 各个状态的内容都写在页面里，由脚本切换显示哪一段 */
 function publishDialog({ doc, viewer }: DetailOptions): Raw {

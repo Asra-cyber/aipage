@@ -81,6 +81,19 @@ export const paletteMenu = (current: string): Raw => html`
   <div class="palette-list">${PALETTES.map((p) => html`<button type="button" data-palette="${p.name}" aria-pressed="${String(p.name === (current || DEFAULT_PALETTE.name))}"><i class="chip-face" style="background:${stripes(p)}"></i><span><b>${p.label}</b><small>${p.look}</small></span></button>`)}</div>
 </details>`
 
+export const styleMenu = (current: string): Raw => {
+  const now = STYLES.find((s) => s.name === current)
+  const face = (s: (typeof STYLES)[number]) => html`<i class="chip-face" style="background:linear-gradient(90deg,${s.spine} 34%,${s.field} 34%)"></i>`
+  return html`
+<details class="palette-menu"><summary class="bar-button" title="换风格">${now ? face(now) : html`<i class="chip-face chip-none"></i>`}<span>${now?.label ?? '风格'}</span></summary>
+  <div class="palette-list">${STYLES.map((s) => html`<button type="button" data-style="${s.name}" aria-pressed="${String(s === now)}">${face(s)}<span><b>${s.label}</b><small>${s.look}</small></span></button>`)}</div>
+</details>`
+}
+
+/** 在两种写作方式之间切换。窄屏只显示前两个字 */
+export const modeSwitch = (current: string): Raw => html`
+<div class="editor-view mode-switch" id="mode-switch" role="radiogroup" aria-label="写作方式">${[['feishu', '飞书', '文档'], ['free', '自由', '排版']].map(([value, short, rest]) => html`<label><input type="radio" name="doc-mode" value="${value!}" aria-label="${short! + rest!}" autocomplete="off" ${value === current && 'checked'}><span>${short!}<i>${rest!}</i></span></label>`)}</div>`
+
 /** 按固定宽度渲染真实页面，再缩小到容器里 */
 export const sheet = (opts: { src?: string; title: string; width: number; free?: boolean; attrs?: string }): Raw => html`
 <div class="sheet" data-width="${opts.width}"><iframe ${opts.src && raw(`src="${opts.src}"`)} title="${opts.title}" loading="lazy" tabindex="-1" style="width:${opts.width}px" ${raw(opts.attrs ?? '')} ${opts.free && raw('sandbox')}></iframe></div>`

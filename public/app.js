@@ -102,12 +102,12 @@ for (const button of $$('.copyable [data-copy]')) {
 }
 
 let toastTimer
-function toast(text) {
+function toast(text, time = 3200) {
   const box = $('#toast')
   if (!box) return
   box.textContent = text
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => (box.textContent = ''), 3200)
+  toastTimer = setTimeout(() => (box.textContent = ''), time)
 }
 
 // ── 缩略图：里面的页面按固定宽度渲染，这里算出缩放比例 ──
@@ -158,6 +158,7 @@ for (const button of $$('[data-new]')) {
 if ($('#doc-list')) setupHome()
 if ($('#templates')) setupTemplates()
 if ($('.reader-main')) setupReader()
+if ($('#mode-switch')) setupSwitch()
 if ($('#publish')) setupPublish()
 
 // ───────────────────────── 首页 ─────────────────────────
@@ -363,11 +364,12 @@ function setupReader() {
   }
 }
 
-// ── 换配色 ──
-for (const button of $$('[data-palette]')) {
+// ── 换配色、换风格 ──
+for (const button of $$('.palette-list button')) {
   button.addEventListener('click', async () => {
+    const [[name, value]] = Object.entries(button.dataset)
     try {
-      await api('PUT', `/documents/${$('#reader-actions').dataset.id}/palette`, { palette: button.dataset.palette })
+      await api('PUT', `/documents/${$('#reader-actions').dataset.id}/${name}`, { [name]: value })
       location.reload()
     } catch (err) {
       alert(err.message)
@@ -378,6 +380,39 @@ addEventListener('click', (e) => {
   const menu = $('.palette-menu[open]')
   if (menu && !menu.contains(e.target)) menu.open = false
 })
+
+// ───────────────────────── 切换写作方式 ─────────────────────────
+function setupSwitch() {
+  const box = $('#mode-switch')
+  const dialog = $('#switch')
+  const current = $('input:checked', box)
+  const other = $$('input', box).find((input) => input !== current)
+  const label = (input) => input.getAttribute('aria-label')
+
+  async function change(use) {
+    box.classList.add('is-busy')
+    try {
+      const { lost } = await api('POST', `/documents/${$('#reader-actions').dataset.id}/mode`, { mode: other.value, use })
+      sessionStorage.setItem('switched', `已换成${label(other)}${lost.length ? `，没能带过去：${lost.join('、')}` : ''}。随时可以切回${label(current)}`)
+      location.reload()
+    } catch (err) {
+      box.classList.remove('is-busy')
+      current.checked = true
+      if (err.code === 'EDITED') dialog.showModal()
+      else toast([err.message, err.hint].filter(Boolean).join('。'))
+    }
+  }
+  other.addEventListener('change', () => change())
+  dialog.addEventListener('click', (e) => {
+    const use = e.target.closest('[data-use]')?.dataset.use
+    if (use || e.target === dialog || e.target.closest('[data-close]')) dialog.close()
+    if (use) change(use)
+  })
+
+  const message = sessionStorage.getItem('switched')
+  sessionStorage.removeItem('switched')
+  if (message) toast(message, 6000)
+}
 
 // ───────────────────────── 转成飞书文档 ─────────────────────────
 function setupPublish() {
@@ -412,7 +447,7 @@ function setupPublish() {
       $('#publish-summary').textContent = notes.length ? '飞书文档已经写好，但有些内容没有写进去：' : '飞书文档已经写好，和这里的内容一致。'
       $('#publish-notes').replaceChildren(...notes.map((n) => Object.assign(document.createElement('li'), { textContent: n })))
       $('#publish-update').hidden = true
-      $('#publish-open').textContent = '飞书文档'
+      $('#publish-open').innerHTML = '打开飞书<i>文档</i>'
       return show('done')
     }
   }

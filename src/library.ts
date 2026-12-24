@@ -15,11 +15,13 @@ import { type AssetInfo, type Rendered, renderCloudDoc } from './format/render.t
 import { fileNameOf, isLocalRef, type Mode, readSource, setMeta } from './format/source.ts'
 import { countWords, documentText, tocOf } from './format/text.ts'
 import type { CloudDoc, Local, Problem, TocItem } from './format/types.ts'
-import { assembleFree, freeText, inspectFree } from './free/page.ts'
-import { sampleDocs, SAMPLES_DIR } from './free/presets.ts'
+import { assembleFree, freeText, inspectFree, needsMermaid } from './free/page.ts'
+import { sampleDocs, SAMPLES_DIR, STYLES } from './free/presets.ts'
 import { randomCode } from './lib/crypto.ts'
 import { extensionOf, mimeOf } from './lib/files.ts'
 import { decodeDataUrl, downloadImage, imageSize, MAX_FILE_BYTES, MAX_IMAGE_BYTES, prepareImage } from './media.ts'
+import { toFeishu } from './switch/to-feishu.ts'
+import { toFree } from './switch/to-free.ts'
 
 export const MAX_HTML_BYTES = 5 * 1024 * 1024
 
@@ -42,6 +44,15 @@ export interface PublishOptions {
   /** 飞书文档被人改过也照样覆盖 */
   force?: boolean
   folder?: string
+}
+
+export interface SwitchOptions {
+  /** 换成自由排版时用的风格 */
+  style?: string
+  /** 换成飞书文档时用的配色 */
+  palette?: string
+  /** 切换之后又改过内容时：content 按现在的内容重新排版，layout 用切换之前的那一版 */
+  use?: 'content' | 'layout'
 }
 
 /** 飞书文档已被删除或不再有权限 */
@@ -86,8 +97,10 @@ export class Library {
     const existing = target.id ? this.store.doc(viewer.owner, target.id) : this.store.docByKey(viewer.owner, target.key ?? '')
     if (target.id && !existing) throw new ApiError(404, 'NOT_FOUND', `没有找到文档「${target.id}」`)
     if (existing) {
+      // 换了写作方式的内容会整篇替换，先留下原来的那一版
+      if (existing.mode !== mode) this.store.saveVersion(existing.id, { html: existing.html, updated_at: existing.updated_at, matches: 0 })
       if (existing.html !== html) this.store.updateDoc(existing.id, { ...content, updated_at: Math.max(now, existing.updated_at + 1) })
-      await this.pruneAssets(existing.id, inspection.files)
+      await this.pruneAssets(existing.id, [...inspection.files, ...this.otherFiles(existing.id)])
       this.drafts.delete(existing.id)
       return { doc: this.store.doc(viewer.owner, existing.id)!, inspection }
     }
@@ -118,12 +131,66 @@ export class Library {
     }
   }
 
+  private otherFiles(id: string): string[] {
+    const other = this.store.version(id)
+    return other ? this.inspect(other.html).files : []
+  }
+
+  /** 在飞书文档和自由排版之间切换，只按规则转换。切换之前的版本会留着，没有改过就能原样切回去 */
+  async switchMode(viewer: Viewer, doc: Doc, to: Mode, options: SwitchOptions = {}): Promise<{ doc: Doc; lost: string[] }> {
+    if (doc.mode === to) return { doc, lost: [] }
+    if (doc.cloud_state === 'publishing') throw new ApiError(409, 'BUSY', '正在转成飞书文档，完成后再切换')
+    const version = this.store.version(doc.id)
+    const other = version && readSource(version.html)
+    const before = other?.mode === to ? version : undefined
+    const unchanged = before?.matches === doc.updated_at
+    if (before && !unchanged && !options.use) {
+      throw new ApiError(409, 'EDITED', '上次切换之后内容又改过，需要选择用哪一版', '按现在的内容重新排版用 --use content，用原来的版面用 --use layout')
+    }
+    const look = to === 'free' ? options.style : options.palette
+    const keep = (html: string) => (look ? setMeta(html, to === 'free' ? 'style' : 'palette', look) : html)
+    const swap = (html: string, updated_at: number, lost: string[]) => {
+      const { mode, style, title, text } = this.inspect(html)
+      this.store.updateDoc(doc.id, { html, mode, style, title, excerpt: text.replace(/\s+/g, ' ').trim().slice(0, 140), word_count: countWords(text), updated_at })
+      this.store.saveVersion(doc.id, { html: doc.html, updated_at: doc.updated_at, matches: updated_at })
+      this.drafts.delete(doc.id)
+      return { doc: this.store.doc(viewer.owner, doc.id)!, lost }
+    }
+    const now = Math.max(Date.now(), doc.updated_at + 1)
+    // 时间也恢复成原来的，这样已经转好的飞书文档不会被当成需要重新同步
+    if (before && (unchanged || options.use === 'layout')) return swap(keep(before.html), look ? now : before.updated_at, [])
+
+    const settings = this.store.settings(viewer.owner)
+    const source = readSource(doc.html)
+    if (to === 'feishu') {
+      const { html, lost } = toFeishu(source, options.palette || (before && other!.palette) || settings.palette)
+      return swap(html, now, lost)
+    }
+    const { html, lost } = toFree(parseCloudDoc(source, this.config.timeZone), options.style || (before && other!.style) || settings.style || STYLES[0]!.name, this.config.timeZone)
+    const large = this.store.assets(doc.id).filter((a) => a.size > MAX_IMAGE_BYTES)
+    return swap(html, now, large.length ? [...lost, `超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB 的附件`] : lost)
+  }
+
+  /** 自由排版换风格 */
+  async setStyle(viewer: Viewer, doc: Doc, style: string): Promise<Doc> {
+    if (doc.mode !== 'free') throw new ApiError(409, 'FEISHU_MODE', '飞书文档用配色，不用风格')
+    return this.setLook(viewer, doc, 'style', style)
+  }
+
+  /** 只换外观，不算改过内容：仍然能原样切回另一种写作方式 */
+  private async setLook(viewer: Viewer, doc: Doc, name: 'style' | 'palette', value: string): Promise<Doc> {
+    const version = this.store.version(doc.id)
+    const saved = (await this.save(viewer, setMeta(doc.html, name, value), { id: doc.id })).doc
+    if (version?.matches === doc.updated_at) this.store.saveVersion(doc.id, { ...version, matches: saved.updated_at })
+    return saved
+  }
+
   /** 只有图会把配色带进飞书文档；没有图时换配色不算内容修改，不提示重新同步 */
   async setPalette(viewer: Viewer, doc: Doc, palette: string): Promise<Doc> {
     const { cloud } = this.inspect(doc.html)
     if (!cloud) throw new ApiError(409, 'FREE_MODE', '自由排版的网页用风格，不用配色')
     const synced = doc.cloud_source_at === doc.updated_at && ![...cloud.blocks.values()].some((b) => b.local.diagram || b.local.svg)
-    const saved = (await this.save(viewer, setMeta(doc.html, 'palette', palette), { id: doc.id })).doc
+    const saved = await this.setLook(viewer, doc, 'palette', palette)
     if (synced) this.store.updateDoc(doc.id, { cloud_source_at: saved.updated_at })
     return this.store.doc(doc.owner, doc.id)!
   }
@@ -199,9 +266,10 @@ export class Library {
   }
 
   /** 自由排版模式的完整网页，素材都写在里面 */
-  async freePage(doc: Doc, opts: { draft?: boolean; extraHead?: string } = {}): Promise<string> {
+  async freePage(doc: Doc, opts: { draft?: boolean; extraHead?: string; mermaid?: string } = {}): Promise<string> {
     const data = await this.dataUrls(doc.id)
-    return assembleFree(readSource(this.htmlOf(doc, Boolean(opts.draft))), (ref) => data.get(ref), opts.extraHead)
+    const html = this.htmlOf(doc, Boolean(opts.draft))
+    return assembleFree(readSource(html), (ref) => data.get(ref), (opts.extraHead ?? '') + (needsMermaid(html) ? (opts.mermaid ?? '') : ''))
   }
 
   // ───────────────────────── 转成飞书文档 ─────────────────────────
@@ -209,7 +277,7 @@ export class Library {
   async publish(viewer: Viewer, doc: Doc, options: PublishOptions): Promise<Doc> {
     if (doc.cloud_state === 'publishing') return doc
     const { cloud, problems, files } = this.inspect(doc.html)
-    if (!cloud) throw new ApiError(409, 'FREE_MODE', '自由排版的网页不能转成飞书文档', '只有飞书文档模式写的内容可以转换')
+    if (!cloud) throw new ApiError(409, 'FREE_MODE', '自由排版的网页要先切换成飞书文档，才能转换', `运行 aipage switch ${doc.id} feishu，或在网页上切换`)
     const errors = problems.filter((p) => p.level === 'error')
     if (errors.length) {
       const [first] = errors

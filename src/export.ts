@@ -5,6 +5,7 @@ import type { Doc } from './db.ts'
 import { paletteCss, paletteOf } from './format/palettes.ts'
 import type { Feature, Rendered } from './format/render.ts'
 import type { TocItem } from './format/types.ts'
+import { MERMAID_START, needsMermaid } from './free/page.ts'
 import { html, type Raw, raw } from './lib/html.ts'
 import type { Library } from './library.ts'
 
@@ -70,7 +71,7 @@ const inlineKatex = () =>
 
 /** 单个 HTML 文件，不依赖本服务，双击就能打开 */
 export async function exportHtml(library: Library, doc: Doc): Promise<string> {
-  if (doc.mode === 'free') return library.freePage(doc)
+  if (doc.mode === 'free') return library.freePage(doc, needsMermaid(doc.html) ? { mermaid: script(await readFile(VENDOR.mermaid, 'utf8')).value + script(MERMAID_START).value } : {})
   const article = await library.article(doc, { inline: true })
   const { features, inspection } = article
   const [css, js, math, mermaid] = await Promise.all([

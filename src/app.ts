@@ -16,7 +16,7 @@ import { parseCloudDoc } from './format/parse.ts'
 import { renderCloudDoc } from './format/render.ts'
 import { readSource } from './format/source.ts'
 import { tocOf } from './format/text.ts'
-import { assembleFree } from './free/page.ts'
+import { assembleFree, MERMAID_START } from './free/page.ts'
 import { STYLES, TEMPLATES, templateSource } from './free/presets.ts'
 import { extensionOf, fileResponse } from './lib/files.ts'
 import { Library } from './library.ts'
@@ -46,6 +46,9 @@ const FREE_CSP = "sandbox allow-scripts allow-popups allow-popups-to-escape-sand
 
 /** 外部链接在新窗口打开；编辑时记住滚动位置。只在预览时加入，不会出现在导出的文件里 */
 const FREE_PREVIEW = `<script>(()=>{addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(a&&/^https?:/.test(a.getAttribute('href')))a.target='_blank'},true);if(parent===window)return;addEventListener('message',e=>{if(e.source===parent&&e.data&&typeof e.data.scrollTo==='number')scrollTo(0,e.data.scrollTo)});addEventListener('scroll',()=>parent.postMessage({scrolled:scrollY},'*'),{passive:true})})()</script>`
+
+/** 缩略图不运行脚本，流程图的位置留空 */
+const THUMB_CSS = '<style>pre.mermaid{height:260px;color:transparent!important}</style>'
 
 /** 可以在浏览器中直接展示的附件类型，其余一律按下载处理 */
 const INLINE_TYPES = new Set([
@@ -299,7 +302,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     if (!doc) return c.notFound()
     const draft = c.req.query('draft') !== undefined
     const thumb = c.req.query('thumb') !== undefined
-    if (library.modeOf(doc, draft) === 'free') return freeHtml(c, await library.freePage(doc, { draft, extraHead: thumb ? '' : FREE_PREVIEW }))
+    if (library.modeOf(doc, draft) === 'free') return freeHtml(c, await library.freePage(doc, { draft, extraHead: thumb ? THUMB_CSS : FREE_PREVIEW, mermaid: thumb ? '' : `<script src="/static/mermaid.min.js"></script><script>${MERMAID_START}</script>` }))
     const article = await library.article(doc, { draft })
     return c.html(standalonePage(article.inspection.title, article, article.inspection.toc, linkedHead(article.features, article.inspection.style, thumb), themeOf(c)))
   })

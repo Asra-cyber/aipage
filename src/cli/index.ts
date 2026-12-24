@@ -21,6 +21,7 @@ const HELP = `aipage ${VERSION}：写出和飞书文档一样的 HTML，并转�
 保存与转换
   push <文件>                保存并得到网页地址，再次提交同一个文件会更新原来的文档
   publish <文件或 ID>        转成飞书文档
+  switch <ID> <feishu|free>  在飞书文档和自由排版之间切换
   export <文件或 ID>         导出可以单独打开的 HTML 文件
 
 管理
@@ -73,6 +74,15 @@ error 必须修改，否则内容会丢失或不能转成飞书文档；warning 
   --timeout 秒     最长等待时间，默认 300
 
 返回的 cloud.url 是飞书文档链接，cloud.notes 是没能写进去的内容。
+`,
+  switch: `aipage switch <ID> <feishu|free> [--palette 配色] [--style 风格] [--use content|layout]
+
+把已经保存的文档换成另一种写作方式。按固定规则转换，不经过大模型，文字不变。
+切换之前的那一版会留着，没有改过就能原样切回去。返回的 lost 是没能带过去的内容。
+  --use content    切换之后又改过时，按现在的内容重新排版
+  --use layout     切换之后又改过时，用切换之前的那一版
+
+换完用 aipage get <ID> -o <文件> 取回新的源码，再继续修改。
 `,
   export: `aipage export <文件或 ID> [-o 路径] [--force]
 
@@ -140,7 +150,7 @@ function parse() {
         help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, json: { type: 'boolean' }, url: { type: 'string' },
         template: { type: 'string' }, mode: { type: 'string' }, style: { type: 'string' }, palette: { type: 'string' }, id: { type: 'string' }, new: { type: 'boolean' },
         force: { type: 'boolean' }, folder: { type: 'string' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
-        output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
+        output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
       },
     })
   } catch (err) {
@@ -285,6 +295,13 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     if (doc.cloud.state === 'failed') throw new CliError('PUBLISH_FAILED', `转换失败：${doc.cloud.error}`, `aipage publish ${id}`)
     const { title, web_url, cloud } = doc
     print({ id, title, web_url, cloud }, cloud.state === 'publishing' ? '已提交，正在后台转换' : [`《${title}》`, cloud.url, ...(cloud.notes ?? [])].join('\n'))
+  },
+
+  async switch() {
+    const [id, mode] = args
+    if (!id || !mode || args.length > 2) throw new CliError('INVALID_ARGUMENT', '需要指定文档 ID，以及 feishu 或 free', 'aipage switch --help')
+    const doc = await client.json<Doc & { lost: string[] }>('POST', docPath(id, '/mode'), { mode, style: flags.style, palette: flags.palette, use: flags.use })
+    print(doc, [`《${doc.title}》已换成${doc.mode === 'feishu' ? '飞书文档' : '自由排版'}`, doc.web_url, ...(doc.lost.length ? [`没能带过去：${doc.lost.join('、')}`] : [])].join('\n'))
   },
 
   async export() {

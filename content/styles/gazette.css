@@ -8,7 +8,7 @@ h1, h2, h3 { font-weight: 900; }
 .cover h1 { margin: clamp(40px, 7vw, 84px) auto 0; font-size: clamp(40px, 8.4vw, 88px); line-height: 1.12; letter-spacing: 0.01em; }
 .cover .lead { max-width: 30em; margin: 28px auto 0; font-family: var(--kai); font-size: clamp(20px, 2.6vw, 25px); line-height: 1.75; }
 .cover .byline { margin-top: clamp(36px, 5vw, 60px); padding: 12px 0; border-block: 1px solid var(--ink); font-family: var(--sans); }
-main > section > :is(p, h2, h3, ul:not([class]), ol:not([class]), blockquote, .note, details) { margin-inline: auto; }
+main > section > :is(p, h2, h3, h4, h5, h6, ul:not([class]), ol:not([class]), blockquote, .note, details) { margin-inline: auto; }
 main > section:first-child { padding-top: 56px; }
 main > section:first-child > p:first-child::first-letter { float: left; margin: 0.06em 0.12em 0 0; font-size: 3.5em; line-height: 0.96; font-weight: 900; color: var(--accent); }
 section > p + p { text-indent: 2em; margin-top: 0.5em; }

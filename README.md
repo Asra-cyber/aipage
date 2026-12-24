@@ -43,6 +43,8 @@ npm start                      # 在项目目录里前台运行，默认 http://
 
 写好之后可以在网页上改：飞书文档默认用 Markdown 编辑，右边实时预览，也可以切换到 HTML 源码。Markdown 表达不了的内容会保留 HTML 写法，来回切换不会丢失。
 
+两种方式可以随时切换：打开文档，在顶部选「飞书文档」或「自由排版」。切换按固定规则完成，不经过大模型，文字不变，关键数字、步骤、时间线、提示这些版式会换成对应的写法。切换之前的那一版会留着，没有改过就能原样切回去；改过的话，会先问你用哪一版。自己写的样式、脚本和背景图片带不进飞书文档，切换后会列出来。
+
 能运行命令的 AI（Claude Code、Cursor 等）通过命令行使用，安装方法见网页上的「接入 AI」。只能聊天的 AI，点「复制写作说明给 AI」，再把它输出的 HTML 粘贴到新建的文档里。
 
 ```bash
@@ -51,6 +53,7 @@ aipage new page.html --template design --palette sunset
 aipage check page.html        # 检查格式，列出行号和修改建议
 aipage push page.html         # 保存并得到网页地址，连同引用的图片和附件
 aipage publish page.html      # 转成飞书文档
+aipage switch <ID> feishu     # 自由排版换成飞书文档，反过来用 free
 aipage export page.html -o 成品.html
 ```
 
@@ -112,6 +115,7 @@ npm run typecheck
 - `src/format/`：飞书文档格式的解析、检查和网页渲染，`markdown.ts` 负责和 Markdown 互相转换。配色在 `palettes.ts`，每套只写十来个参数，其余颜色自动推导，测试会检查对比度
 - `src/feishu/`：登录和开放接口，`publish.ts` 负责写成飞书文档，`connect.ts` 负责创建应用
 - `src/free/`：自由排版
+- `src/switch/`：在飞书文档和自由排版之间转换
 - `content/`：给 AI 的写作说明、风格、模板和第一次打开时的示例文档。改风格直接改 `content/styles/*.css`，新增后在 `index.json` 登记
 - `src/cli/`：命令行工具，只是服务的客户端
 

@@ -42,6 +42,14 @@ export interface Doc {
   cloud_notes: string[]
 }
 
+/** 切换写作方式之前的那一版，用来原样切回去 */
+export interface Version {
+  html: string
+  updated_at: number
+  /** 当前内容的 updated_at 仍是这个值，说明切换之后没有改过 */
+  matches: number
+}
+
 export interface Asset {
   /** 源码里写的地址，如 ./images/a.png */
   ref: string
@@ -107,6 +115,12 @@ CREATE TABLE IF NOT EXISTS documents (
   cloud_notes TEXT NOT NULL DEFAULT '[]'
 ) STRICT;
 CREATE INDEX IF NOT EXISTS documents_by_owner ON documents (owner, updated_at DESC);
+CREATE TABLE IF NOT EXISTS versions (
+  doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+  html TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  matches INTEGER NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS assets (
   doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
   ref TEXT NOT NULL,
@@ -215,6 +229,14 @@ export class Store {
 
   deleteDoc(owner: string, id: string) {
     this.db.prepare('DELETE FROM documents WHERE owner = ? AND id = ?').run(owner, id)
+  }
+
+  version(docId: string): Version | undefined {
+    return this.db.prepare('SELECT html, updated_at, matches FROM versions WHERE doc_id = ?').get(docId) as Version | undefined
+  }
+
+  saveVersion(docId: string, { html, updated_at, matches }: Version) {
+    this.db.prepare('INSERT OR REPLACE INTO versions (doc_id, html, updated_at, matches) VALUES (?, ?, ?, ?)').run(docId, html, updated_at, matches)
   }
 
   failInterrupted() {

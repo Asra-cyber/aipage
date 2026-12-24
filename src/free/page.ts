@@ -8,6 +8,8 @@ import { styleCss, STYLES } from './presets.ts'
 const FILE_ATTRS: Record<string, string[]> = {
   img: ['src'], source: ['src'], video: ['src', 'poster'], audio: ['src'], track: ['src'], script: ['src'], object: ['data'], embed: ['src'], link: ['href'], input: ['src'], image: ['href'],
 }
+/** 带 download 的链接指向附件 */
+const fileAttrs = (el: Element) => (el.tagName === 'a' ? (attr(el, 'download') === undefined ? [] : ['href']) : (FILE_ATTRS[el.tagName] ?? []))
 const CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)/g
 const cssUrls = (css: string) => [...css.matchAll(CSS_URL)].map((m) => (m[1] ?? m[2] ?? m[3])!.trim())
 
@@ -26,7 +28,7 @@ export function inspectFree(source: Source): FreePage {
   const remote = new Map<string, number[]>()
   let styled = Boolean(source.style)
   for (const el of descendants(source.root)) {
-    const refs = (FILE_ATTRS[el.tagName] ?? []).map((name) => attr(el, name)?.trim() ?? '').filter(Boolean)
+    const refs = fileAttrs(el).map((name) => attr(el, name)?.trim() ?? '').filter(Boolean)
     if (el.tagName === 'style') refs.push(...cssUrls(cssText(el)))
     if (attr(el, 'style')) refs.push(...cssUrls(attr(el, 'style')!))
     if (el.tagName === 'style' || el.tagName === 'link' || attr(el, 'style')) styled = true
@@ -47,6 +49,12 @@ export function inspectFree(source: Source): FreePage {
   return { title: source.title || UNTITLED, files: [...files], problems }
 }
 
+/** 用 <pre class="mermaid"> 写了流程图，并且没有自己引入脚本 */
+export const needsMermaid = (html: string) => /<pre[^>]*\bclass=["'][^"']*\bmermaid\b/i.test(html) && !/<script[^>]*mermaid/i.test(html)
+
+/** 画流程图，颜色取自网页当前的风格 */
+export const MERMAID_START = `addEventListener('DOMContentLoaded',()=>{const i=document.body.appendChild(document.createElement('i')),c=document.createElement('canvas').getContext('2d',{willReadFrequently:true}),v=(n)=>{i.style.color='var(--'+n+')';c.clearRect(0,0,1,1);c.fillStyle=getComputedStyle(i).color;c.fillRect(0,0,1,1);return'#'+[...c.getImageData(0,0,1,1).data].slice(0,3).map((x)=>x.toString(16).padStart(2,'0')).join('')},[bg,ink,soft,line,accent,panel]=['bg','ink','soft','line','accent','panel'].map(v);i.remove();mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'base',themeVariables:{useGradient:false,dropShadow:'none',actorLineColor:line,signalColor:soft,background:bg,mainBkg:panel,primaryColor:panel,primaryBorderColor:accent,primaryTextColor:ink,secondaryColor:panel,tertiaryColor:panel,lineColor:soft,textColor:ink,edgeLabelBackground:bg,clusterBkg:bg,clusterBorder:line,noteBkgColor:panel,noteTextColor:ink,noteBorderColor:line,fontFamily:getComputedStyle(document.body).fontFamily,fontSize:'15px'}});mermaid.run({querySelector:'pre.mermaid'}).catch(()=>{})})`
+
 /** 正文文字，用于摘要和搜索 */
 export function freeText(source: Source): string {
   const skip = new Set(['script', 'style', 'template', 'svg'])
@@ -65,7 +73,7 @@ export function assembleFree(source: Source, resolve: (ref: string) => string | 
   for (const el of descendants(source.root)) {
     for (const a of el.attrs) {
       if (a.name === 'style') a.value = swapCss(a.value)
-      else if (FILE_ATTRS[el.tagName]?.includes(a.name)) a.value = swap(a.value.trim())
+      else if (fileAttrs(el).includes(a.name)) a.value = swap(a.value.trim())
     }
     if (el.tagName === 'style') for (const n of el.childNodes) if (isText(n)) n.value = swapCss(n.value)
   }

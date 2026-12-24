@@ -184,6 +184,20 @@ export function privateApi(config: Config, store: Store, library: Library) {
     return c.json(summary(doc, config.baseUrl))
   })
 
+  api.put('/documents/:id/style', async (c) => {
+    const { style } = await c.req.json<{ style?: string }>()
+    const doc = await library.setStyle(c.get('viewer'), find(c.get('viewer'), c.req.param('id')), styleOf(style))
+    return c.json(summary(doc, config.baseUrl))
+  })
+
+  /** 在飞书文档和自由排版之间切换。lost 是没能带过去的内容 */
+  api.post('/documents/:id/mode', async (c) => {
+    const { mode, style, palette, use } = await c.req.json<Record<string, unknown>>()
+    if (use !== undefined && use !== 'content' && use !== 'layout') throw new ApiError(400, 'INVALID_ARGUMENT', `use 不能是「${use}」`, '可选 content（按现在的内容重新排版）、layout（用原来的版面）')
+    const { doc, lost } = await library.switchMode(c.get('viewer'), find(c.get('viewer'), c.req.param('id')), modeOf(mode), { style: styleOf(style), palette: paletteFrom(palette), use })
+    return c.json({ ...summary(doc, config.baseUrl), lost })
+  })
+
   /** 编辑器边写边预览用，不影响已保存的内容 */
   api.put('/documents/:id/draft', async (c) => {
     const { html, lines } = await edited(c.req.json())
