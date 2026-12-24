@@ -57,7 +57,7 @@ ${article && raw('<script src="/static/article.js" defer></script>')}`,
     </div>
   </header>
   ${article
-    ? html`<div class="reader-columns">
+    ? html`<div class="reader-columns with-toc">
     <main class="reader-article">
       ${errors.length > 0 && html`<p class="alert">有 ${errors.length} 处内容不符合飞书文档格式，转换前需要修改。<a href="/d/${doc.id}/edit">去修改</a></p>`}
       <article class="article">${raw(article.cover)}${articleHeader(doc.title, html`<p class="article-meta">${formatWhen(doc.updated_at, opts.timeZone)} 修改，共 ${doc.word_count.toLocaleString('zh-CN')} 字</p>`)}${raw(article.html)}</article>

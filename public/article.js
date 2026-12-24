@@ -163,13 +163,13 @@
       })
     }
 
-    // 默认按宽度决定是否收起；用户选过之后听用户的，除非实在放不下
+    // 正文右边放不下时总是收起，移上去临时展开；放得下时听用户的
     let choice = document.cookie.match(/(?:^|; )toc=(open|closed)/)?.[1]
     function layoutToc() {
-      const width = toc.parentElement.clientWidth
-      const mini = width < 900 || (choice ? choice === 'closed' : width < 1080)
+      const room = getComputedStyle(toc.parentElement).getPropertyValue('--toc-room').trim() === '1'
+      const mini = !room || choice === 'closed'
       toc.classList.toggle('is-mini', mini)
-      toggle.hidden = width < 900
+      toggle.hidden = !room
       const label = mini ? '固定目录' : '收起目录'
       toggle.title = label
       toggle.setAttribute('aria-label', label)

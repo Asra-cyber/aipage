@@ -174,7 +174,12 @@ body {
 .link-card span { color: var(--ink-2); }
 
 /* ── 目录 ── */
-.toc { flex: 0 0 clamp(248px, 19vw, 330px); min-width: 0; position: sticky; top: 40px; z-index: 3; align-self: flex-start; font-size: 14px; line-height: 21px; }
+/* 三列：左边留白、正文、右边留白。目录放在右边的留白里，展开和收起都不会推动正文。
+   --toc-room 为 1 表示右边放得下展开的目录，article.js 也以它为准 */
+.with-toc { --toc-room: 0; display: grid; grid-template-columns: minmax(40px, 1fr) minmax(0, 920px) minmax(62px, 1fr); }
+.with-toc > :first-child { grid-column: 2; }
+.with-toc.with-toc:not(:has(> .toc)) { grid-template-columns: minmax(40px, 1fr) minmax(0, 920px) minmax(40px, 1fr); }
+.toc { grid-column: 3; justify-self: end; width: min(320px, 100% - 44px); margin-right: 20px; position: sticky; top: 40px; z-index: 3; align-self: flex-start; font-size: 14px; line-height: 21px; }
 .toc p { display: flex; align-items: center; justify-content: space-between; margin: 0 0 4px; padding: 0 4px 0 22px; font-weight: 600; }
 .toc-toggle { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--ink-3); cursor: pointer; }
 .toc-toggle:hover { background: var(--fill); color: var(--ink); }
@@ -195,7 +200,7 @@ body {
 .toc-fold[aria-expanded="false"] ~ ul { display: none; }
 
 /* 收起后是一列细线，长短表示层级 */
-.toc.is-mini { flex-basis: 30px; height: 0; }
+.toc.is-mini { width: 30px; height: 0; }
 .is-mini .toc-panel { position: absolute; top: 0; right: 0; }
 .is-mini:not(.is-peek) :is(p, .toc-fold) { display: none; }
 .is-mini:not(.is-peek) .toc-list { padding: 6px 4px; mask-image: none; }
@@ -222,10 +227,10 @@ body {
 .lightbox button { position: fixed; top: 16px; right: 16px; padding: 6px 14px; border: 0; border-radius: 6px; background: #fff; color: #1d2527; font: 14px/1.5 var(--sans); cursor: pointer; }
 
 /* ── 离线网页 ── */
-.standalone { display: flex; gap: 40px; padding: 56px 24px 96px 40px; }
-.standalone main { flex: 0 1 920px; min-width: 0; margin-inline: auto; }
+.standalone { padding: 56px 0 96px; }
+@media (min-width: 1080px) { .standalone { --toc-room: 1; grid-template-columns: minmax(10%, 1fr) minmax(0, 920px) minmax(244px, 1fr); } }
 
-@media (max-width: 860px) { .toc { display: none; } .standalone { padding-inline: 24px; } }
+@media (max-width: 860px) { .with-toc { display: block; } .toc { display: none; } .standalone { padding-inline: 24px; } }
 @media (max-width: 640px) {
   .standalone { padding: 28px 18px 64px; }
   .grid { flex-direction: column; gap: 14px; }

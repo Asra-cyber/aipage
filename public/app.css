@@ -219,7 +219,10 @@ progress::-webkit-progress-bar { background: var(--ui-line); } progress::-webkit
 .reader-title { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0; transition: opacity 0.2s; }
 .reader-actions { display: flex; align-items: center; gap: 4px; } .reader-actions .button { margin-left: 10px; height: 38px; }
 .bar-button { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 10px; border: 0; border-radius: 3px; background: none; color: inherit; font-size: 15px; text-decoration: none; white-space: nowrap; cursor: pointer; } .bar-button:hover { background: var(--ui-ground); }
-.reader-columns { display: flex; gap: 40px; padding: 34px 24px 110px 40px; } .reader-article { flex: 0 1 920px; min-width: 0; margin-inline: auto; }
+.reader-columns { padding: 34px 0 110px; }
+/* 左边的文档列表占 264，收起后正文区域变宽 */
+@media (min-width: 1344px) { .reader-columns { --toc-room: 1; grid-template-columns: minmax(10%, 1fr) minmax(0, 920px) minmax(244px, 1fr); } }
+@media (min-width: 1080px) { .rail-closed .reader-columns { --toc-room: 1; grid-template-columns: minmax(10%, 1fr) minmax(0, 920px) minmax(244px, 1fr); } }
 .reader-columns .toc { top: 82px; } .reader-columns .toc-list { max-height: calc(100dvh - 132px); }
 .pager { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 72px; padding-top: 26px; border-top: 1px solid var(--ui-line); }
 .pager a { color: var(--ui-ink); font: 900 19px/1.5 var(--song); text-decoration: none; overflow-wrap: anywhere; } .pager a:hover { color: var(--vermilion); } .pager small { display: block; color: var(--ui-soft); font: 14px var(--sans); } .pager-next { grid-column: 2; text-align: right; }

@@ -52,7 +52,7 @@ export function standalonePage(title: string, article: Pick<Rendered, 'cover' | 
 <title>${title}</title>
 ${head}
 </head>
-<body class="standalone">
+<body class="standalone with-toc">
 <main><article class="article">${raw(article.cover)}${articleHeader(title)}${raw(article.html)}</article></main>
 ${tocNav(toc)}
 </body>
