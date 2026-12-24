@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { type Context, Hono } from 'hono'
 import { DEFAULT_SCOPES } from '../src/feishu/app.ts'
 
@@ -131,7 +131,8 @@ export function mockFeishu(options: MockOptions = {}) {
       const grant = codes.get(f.code ?? '')
       codes.delete(f.code ?? '')
       if (!grant || grant.redirect !== f.redirect_uri) return bad('授权码无效')
-      if (createHash('sha256').update(f.code_verifier ?? '').digest('base64url') !== grant.challenge) return bad('PKCE 校验失败')
+      // 真实接口的限制：授权页的 PKCE 只能搭配旧版换令牌接口，新版一律拒绝
+      if (grant.challenge || f.code_verifier) return Response.json({ code: 20049, error: 'invalid_grant', error_description: 'PKCE code challenge failed.' }, { status: 400 })
     } else if (f.grant_type === 'urn:ietf:params:oauth:grant-type:device_code') {
       const waiting = decide(f.device_code)
       if (waiting) return waiting

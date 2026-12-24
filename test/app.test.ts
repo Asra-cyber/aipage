@@ -90,6 +90,11 @@ describe('部署给多人使用', () => {
       const deep = await t.api('POST', '/check', { html: page('<div>'.repeat(20_000)) })
       assert.deepEqual([deep.status, deep.error.message], [400, '内容嵌套得太深，无法处理'])
     }, {}, { BASE_URL: HOSTED }))
+  it('授权地址不带 PKCE，飞书的新版换令牌接口不支持', () =>
+    using(async (t) => {
+      const url = new URL((await t.request('/auth/login')).headers.get('location')!)
+      assert.deepEqual([...url.searchParams.keys()].sort(), ['client_id', 'redirect_uri', 'response_type', 'scope', 'state'])
+    }, {}, { BASE_URL: HOSTED }))
   it('退出后会话立即失效；state 不匹配时拒绝登录', () =>
     using(async (t) => {
       await t.login()

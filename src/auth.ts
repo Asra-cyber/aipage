@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { canSetupInBrowser, type Config, isConfigured, isLocal, saveCredentials } from './config.ts'
 import type { Store, User } from './db.ts'
 import { FeishuApp } from './feishu/app.ts'
@@ -25,7 +24,6 @@ export interface TokenResponse {
 
 interface LoginAttempt {
   state: string
-  verifier: string
   next: string
   expires: number
 }
@@ -118,7 +116,6 @@ export class Auth {
     const { scopes } = await this.app.status(this.redirectUri)
     const attempt: LoginAttempt = {
       state: randomToken(24),
-      verifier: randomToken(48),
       next: safeNext(next),
       expires: Date.now() + LOGIN_SECONDS * 1000,
     }
@@ -129,8 +126,8 @@ export class Auth {
       redirect_uri: this.redirectUri,
       scope: scopes.join(' '),
       state: attempt.state,
-      code_challenge: createHash('sha256').update(attempt.verifier).digest('base64url'),
-      code_challenge_method: 'S256',
+      // 不用 PKCE：飞书的 v3 换令牌接口还不支持授权页的 PKCE，会报 PKCE code challenge failed。
+      // state 存在加密的 Cookie 里，只有发起登录的浏览器能完成，换令牌还需要 App Secret
     }).toString()
     return { url: url.href, sealed: encrypt(JSON.stringify(attempt), this.config.secret) }
   }
@@ -146,7 +143,6 @@ export class Auth {
       grant_type: 'authorization_code',
       code,
       redirect_uri: this.redirectUri,
-      code_verifier: attempt.verifier,
     })
     const openId = await this.adopt(token)
     return { ...(this.local ? {} : { session: this.openSession(openId, SESSION_SECONDS) }), next: attempt.next }
