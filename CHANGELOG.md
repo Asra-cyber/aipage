@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.1](https://github.com/Asra-cyber/aipage/compare/v1.1.0...v1.1.1) (2026-12-24)
+
+
+### 修复
+
+* 用 http 打开网站时复制按钮失败 ([a36e13d](https://github.com/Asra-cyber/aipage/commit/a36e13d3d0501fd2a2431f4d341319a7518283eb))
+* 部署到服务器后登录飞书报错 PKCE code challenge failed ([abbc50e](https://github.com/Asra-cyber/aipage/commit/abbc50e044ba4662600cb150c516baa9d11cf121))
+
 ## [1.1.0](https://github.com/Asra-cyber/aipage/compare/v1.0.0...v1.1.0) (2026-12-24)
 
 
