@@ -7,7 +7,7 @@ import { readData, readNumber } from '../src/format/data.ts'
 import { parseCloudDoc } from '../src/format/parse.ts'
 import { readSource } from '../src/format/source.ts'
 import { plainText } from '../src/format/text.ts'
-import { fromMarkdown, toMarkdown } from '../src/format/markdown.ts'
+import { toMarkdown } from '../src/format/markdown.ts'
 import { page, setup } from './helpers.ts'
 
 const options = (o: Partial<ChartOptions> = {}): ChartOptions => ({ type: 'bar', title: '', unit: '', x: '', y: [], series: '', highlight: '', ...o })
@@ -89,11 +89,10 @@ describe('图表', () => {
     assert.match(parse('<table data="./a.csv" columns="利润"></table>', data).problems[0]!.message, /没有列「利润」/)
   })
 
-  it('Markdown 编辑时原样保留', () => {
-    const html = page('<p>前</p>\n<chart type="line" data="./a.csv" y="收入" title="标题"></chart>\n<table type="sheet" data="./a.csv"></table>\n<p>数字 <span source="年报">12%</span></p>')
-    const md = toMarkdown(html)
-    const back = fromMarkdown(html, { ...md, markdown: md.markdown.replace('前', '改过') }).html
-    assert.match(back, /改过[\s\S]*<chart type="line" data="\.\/a\.csv" y="收入" title="标题"><\/chart>[\s\S]*<table type="sheet" data="\.\/a\.csv"><\/table>[\s\S]*<span source="年报">12%<\/span>/)
+  it('下载成 Markdown 时，图表是图片，表格是普通表格', () => {
+    const doc = parse('<chart data="./a.csv" y="收入" title="月收入"></chart><table data="./a.csv"></table>', { './a.csv': csv })
+    const md = toMarkdown(doc, { timeZone: 'Asia/Shanghai', file: () => 'images/1.svg' })
+    assert.match(md, /!\[[^\]]*\]\(images\/1\.svg\)[\s\S]*\| 月份 \| 收入 \| 成本 \|/)
   })
 })
 

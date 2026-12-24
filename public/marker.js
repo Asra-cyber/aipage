@@ -9,6 +9,8 @@
   const squash = (text) => text.replace(BLANK, '')
 
   function createMarker(root, emit) {
+    const events = new AbortController()
+    const { signal } = events
     const style = document.createElement('style')
     style.textContent = `::highlight(aipage-comment){background-color:rgb(250 176 5 / 0.24)}::highlight(aipage-active){background-color:rgb(250 176 5 / 0.52)}
 [data-aipage-comment]{outline:2px solid rgb(250 176 5 / 0.6)!important;outline-offset:4px}[data-aipage-comment="active"]{outline-color:rgb(230 150 0)!important}`
@@ -145,7 +147,7 @@
         } else if (picked && !picked.pick.block) hide()
       }, 180)
     }
-    document.addEventListener('selectionchange', settle)
+    document.addEventListener('selectionchange', settle, { signal })
     root.addEventListener('pointerover', (e) => {
       if (e.pointerType === 'touch' || (picked && !picked.pick.block)) return
       const el = blockOf(e.target)
@@ -162,7 +164,7 @@
     document.addEventListener('pointermove', (e) => {
       if (!picked?.el || e.target === host || picked.el.contains(e.target)) return
       hide()
-    })
+    }, { signal })
     button.addEventListener('pointerdown', (e) => e.preventDefault())
     button.addEventListener('click', () => {
       if (!picked) return
@@ -248,7 +250,17 @@
       getSelection().removeAllRanges()
       paint()
     }
-    return { show, focus, clear }
+    /** 切换到编辑，或正文换成新的一份时，撤下按钮和标记 */
+    function destroy() {
+      events.abort()
+      clearTimeout(timer)
+      clearTimeout(hover)
+      host.remove()
+      style.remove()
+      for (const el of root.querySelectorAll('[data-aipage-comment]')) delete el.dataset.aipageComment
+      window.CSS?.highlights?.clear()
+    }
+    return { show, focus, clear, destroy }
   }
 
   if (document.currentScript.dataset.frame === undefined) {

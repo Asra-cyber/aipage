@@ -37,7 +37,7 @@ const item = (doc: Doc, timeZone: string) => html`
   <h3><a href="/d/${doc.id}/">${doc.title}</a></h3>
   <p><i class="spine" style="background:${spineOf(doc)}"></i>${modeLabel(doc)}<time>${formatWhen(doc.updated_at, timeZone)}</time>${cloudState(doc)}</p>
   <div class="doc-actions">
-    <a class="icon-button" href="/d/${doc.id}/edit" title="编辑" aria-label="编辑《${doc.title}》">${icon('edit')}</a>
+    <a class="icon-button" href="/d/${doc.id}/#edit" title="编辑" aria-label="编辑《${doc.title}》">${icon('edit')}</a>
     <button type="button" class="icon-button" data-action="delete" title="删除" aria-label="删除《${doc.title}》">${icon('trash')}</button>
   </div>
 </li>`

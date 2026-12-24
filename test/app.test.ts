@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { parseEnv, promisify } from 'node:util'
-import { gunzipSync } from 'node:zlib'
+import { gunzipSync, inflateRawSync } from 'node:zlib'
 import { createApp } from '../src/app.ts'
 import { loadConfig } from '../src/config.ts'
 import { DEFAULT_SCOPES } from '../src/feishu/app.ts'
@@ -30,6 +31,20 @@ const settled = async (t: T) => {
   }
 }
 const form = (fields: Record<string, string>) => ({ method: 'POST', body: new URLSearchParams(fields) })
+/** 按目录读出压缩包里的文件 */
+const unzip = (data: Buffer) => {
+  const files = new Map<string, Buffer>()
+  const count = data.readUInt16LE(data.length - 12)
+  let at = data.readUInt32LE(data.length - 6)
+  for (let i = 0; i < count; i++) {
+    const [method, size, length, offset] = [data.readUInt16LE(at + 10), data.readUInt32LE(at + 20), data.readUInt16LE(at + 28), data.readUInt32LE(at + 42)]
+    const start = offset + 30 + data.readUInt16LE(offset + 26)
+    const body = data.subarray(start, start + size)
+    files.set(data.toString('utf8', at + 46, at + 46 + length), method ? inflateRawSync(body) : body)
+    at += 46 + length
+  }
+  return files
+}
 const FREE = '<title>自由</title><meta name="mode" content="free"><meta name="style" content="grid">'
 
 describe('本机模式', () => {
@@ -280,30 +295,65 @@ describe('文档', () => {
       await t.api('DELETE', `/documents/${a.id}`)
       assert.ok(!existsSync(dir))
     }))
-  it('草稿只影响预览，不影响已保存的内容', () =>
+  it('在网页上编辑：只换改过的地方，别处改过时不覆盖', () =>
     using(async (t) => {
-      const { json: doc } = await t.api('POST', '/documents', { html: page('<p>已保存</p>') })
-      const { json } = await t.api('PUT', `/documents/${doc.id}/draft`, { html: page('<p>草稿</p><img src="a.png">') })
-      assert.deepEqual(json.missing, ['a.png'])
-      assert.match(await (await t.request(`/d/${doc.id}/raw?draft=1`)).text(), /草稿/)
-      assert.match(await (await t.request(`/d/${doc.id}/raw`)).text(), /已保存/)
-    }))
-  it('用 Markdown 编辑：只换标题和正文，问题定位到 Markdown 的行', () =>
-    using(async (t) => {
-      const html = page('<h1>一</h1><svg width="9"><rect/></svg>', '<title>旧</title><meta name="palette" content="iris">')
+      const html = page('<h1>一</h1><p>旧</p><svg width="9"><rect/></svg>', '<title>旧</title><meta name="palette" content="iris">')
       const { json: doc } = await t.api('POST', '/documents', { html })
-      const { json: text } = await t.api('POST', '/markdown', { html })
-      assert.deepEqual(text, { title: '旧', markdown: '# 一\n\n[[图 1]]', parts: ['<svg width="9"><rect/></svg>'] })
-      const edit = { ...text, title: '新', markdown: `${text.markdown}\n\n<marquee>x</marquee>` }
-      const { json: draft } = await t.api('PUT', `/documents/${doc.id}/draft`, { html, edit })
-      assert.deepEqual([draft.title, draft.ok, draft.problems[0].lines], ['新', false, [5]])
-      assert.equal((await t.api('GET', `/documents/${doc.id}/source`)).text, html)
-      const { json: done } = await t.api('PUT', `/documents/${doc.id}`, { html, edit: { ...edit, markdown: '改过\n\n[[图 1]]' } })
-      assert.match(done.html, /<title>新<\/title><meta name="palette" content="iris">[\s\S]*<p>改过<\/p>\n<svg width="9">/)
-      assert.equal((await t.api('GET', `/documents/${doc.id}/source`)).text, done.html)
-      assert.equal((await t.api('PUT', `/documents/${doc.id}`, { html, edit: { markdown: 'x' } })).status, 400)
-      const editor = await (await t.request(`/d/${doc.id}/edit`)).text()
-      assert.ok(editor.includes('data-view="md"') && editor.includes('&lt;p&gt;改过&lt;/p&gt;'))
+      const { json: open } = await t.api('GET', `/documents/${doc.id}/content`)
+      const [title, ...content] = open.content.content
+      assert.deepEqual([title.content[0].text, content.map((n: any) => n.type), open.languages[0]], ['旧', ['heading', 'paragraph', 'image'], '纯文本'])
+      content[1].content[0].text = '新'
+      const { json: saved } = await t.api('PUT', `/documents/${doc.id}/content`, { base: open.updated_at, title: '新标题', content })
+      assert.deepEqual([saved.title, saved.toc.map((h: any) => h.text), saved.problems], ['新标题', ['一'], []])
+      const source = (await t.api('GET', `/documents/${doc.id}/source`)).text
+      assert.match(source, /<title>新标题<\/title><meta name="palette" content="iris">[\s\S]*<h1>一<\/h1>\n<p>新<\/p>\n?<svg width="9"><rect\/><\/svg>/)
+      const stale = await t.api('PUT', `/documents/${doc.id}/content`, { base: open.updated_at, title: '晚了', content })
+      assert.deepEqual([stale.status, stale.error.code], [409, 'CHANGED'])
+      assert.equal((await t.api('PUT', `/documents/${doc.id}/content`, { base: open.updated_at, title: '覆盖', content, force: true })).json.title, '覆盖')
+      assert.equal((await t.api('PUT', `/documents/${doc.id}/content`, { base: 'x', title: '', content })).status, 400)
+      assert.equal((await t.api('PUT', `/documents/${doc.id}/content`, { base: open.updated_at })).status, 400)
+    }))
+  it('编辑时删掉的图片可以撤销回来，编辑结束后才清理文件', () =>
+    using(async (t) => {
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<p>x</p><img src="./a.png">') })
+      await t.api('PUT', `/documents/${doc.id}/files?ref=.%2Fa.png`, new Uint8Array([1, 2, 3]))
+      const { json: open } = await t.api('GET', `/documents/${doc.id}/content`)
+      const content = open.content.content.slice(1, 2)
+      const dir = join(t.config.dataDir, 'assets', doc.id)
+      const { json: saved } = await t.api('PUT', `/documents/${doc.id}/content`, { base: open.updated_at, title: '测试', content })
+      assert.equal(readdirSync(dir).length, 1)
+      await t.api('PUT', `/documents/${doc.id}/content`, { base: saved.updated_at, title: '测试', content, done: true })
+      assert.equal(readdirSync(dir).length, 0)
+    }))
+  it('问题定位到编辑器里的第几段；插入的内容带着显示用的网页', () =>
+    using(async (t) => {
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<p>a</p>\n<ul><li>b</li></ul>\n<callout emoji="💡"><hr></callout>') })
+      const { json: open } = await t.api('GET', `/documents/${doc.id}/content`)
+      assert.deepEqual(open.problems.map((p: any) => [p.message, p.at]), [['高亮块里不能放分割线', [2]]])
+      await t.api('PUT', `/documents/${doc.id}/files?ref=.%2Fa.txt`, new Uint8Array([1]))
+      const { json } = await t.api('POST', `/documents/${doc.id}/fragment`, { html: '<file src="./a.txt"></file>' })
+      assert.equal(json.content[0].type, 'embed')
+      assert.match(json.content[0].attrs.view, /class="file-card" href="\/d\/\w+\/assets\/\w+\.txt"/)
+      assert.match((await t.api('POST', '/highlight', { text: 'const a = 1', language: 'JavaScript' })).json.html, /hljs-keyword/)
+    }))
+  it('编辑器用到的模块都能加载，页面只允许这一段内嵌脚本', () =>
+    using(async (t) => {
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<p>x</p>') })
+      const res = await t.request(`/d/${doc.id}/`)
+      const map = (await res.text()).match(/<script type="importmap">(.*?)<\/script>/)![1]!
+      assert.ok(res.headers.get('content-security-policy')!.includes(`'sha256-${createHash('sha256').update(map).digest('base64')}'`))
+      const { imports } = JSON.parse(map) as { imports: Record<string, string> }
+      const wanted = new Set<string>()
+      for (const [name, path] of Object.entries(imports)) {
+        const code = await (await t.request(path)).text()
+        for (const [, dep] of code.matchAll(/^(?:import|export)[^'"]*from\s*['"]([^'"]+)['"]/gm)) wanted.add(dep!)
+        assert.ok(code.length > 1000, name)
+      }
+      for (const file of readdirSync(join(import.meta.dirname, '../public')).filter((f) => f.startsWith('editor') && f.endsWith('.js'))) {
+        for (const [, dep] of readFileSync(join(import.meta.dirname, '../public', file), 'utf8').matchAll(/from '([^'.][^']*)'/g)) wanted.add(dep!)
+      }
+      assert.deepEqual([...wanted].filter((name) => !imports[name]), [], '都在 importmap 里')
+      assert.equal((await t.request('/static/lib/fs.js')).status, 404)
     }))
   it('附件以下载方式提供，不能以本站身份执行脚本', () =>
     using(async (t) => {
@@ -329,6 +379,30 @@ describe('文档', () => {
     }))
 })
 
+describe('下载 Markdown', () => {
+  it('只有文字时是 .md；有图片和附件时一起打包', () =>
+    using(async (t) => {
+      const { json: text } = await t.api('POST', '/documents', { html: page('<p>正文</p>', '<title>周报/一</title>') })
+      const plain = await t.api('GET', `/documents/${text.id}/export?format=md`)
+      assert.equal(plain.text, '# 周报/一\n\n正文\n')
+      assert.match(decodeURIComponent(plain.headers.get('content-disposition')!), /周报_一\.md/)
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<img src="./a/图.png"><img src="./b/图.png"><file src="./b/图.png" name="原图"></file><img src="./没有.png">') })
+      for (const [ref, byte] of [['./a/图.png', 1], ['./b/图.png', 2]] as const) await t.api('PUT', `/documents/${doc.id}/files?ref=${encodeURIComponent(ref)}`, new Uint8Array([byte]))
+      const res = await t.request(`/api/v1/documents/${doc.id}/export?format=md`)
+      assert.equal(res.headers.get('content-type'), 'application/zip')
+      const files = unzip(Buffer.from(await res.arrayBuffer()))
+      assert.deepEqual([...files.keys()], ['测试.md', 'images/图.png', 'files/图.png'])
+      assert.equal(files.get('测试.md')!.toString(), '# 测试\n\n![](images/图.png)\n\n![](files/图.png)\n\n[原图](files/图.png)\n\n（图片没有上传：没有.png）\n')
+      assert.deepEqual([...files.get('images/图.png')!], [1])
+      assert.equal((await t.api('GET', `/documents/${doc.id}/export?format=pdf`)).status, 400)
+    }))
+  it('自由排版也能下载', () =>
+    using(async (t) => {
+      const { json: doc } = await t.api('POST', '/documents', { html: page('<header><h1>自由</h1></header><section><h2>小节</h2><p>文字</p></section>', FREE) })
+      assert.match((await t.api('GET', `/documents/${doc.id}/export?format=md`)).text, /^# 自由\n\n## 小节\n\n文字\n$/)
+    }))
+})
+
 describe('自由排版', () => {
   it('放在没有本站身份的沙盒里显示', () =>
     using(async (t) => {
@@ -348,8 +422,28 @@ describe('自由排版', () => {
       const { text } = await t.api('GET', `/documents/${doc.id}/export`)
       assert.equal(text.match(/data:image\/png;base64,AQID/g)!.length, 3)
       assert.ok(text.indexOf('--measure') > 0 && text.indexOf('--measure') < text.indexOf('h1{color:red}'))
-      assert.ok(!text.includes('scrollTo'), '预览用的脚本不会写进导出文件')
+      assert.ok(!text.includes('scrollTo') && !text.includes('data-edit'), '预览和编辑用的东西不会写进导出文件')
       assert.equal((await t.api('GET', `/documents/${doc.id}/source`)).text, html)
+    }))
+  it('在网页上改文字：编号加在显示的网页里，保存时只换源码里的那几个字', () =>
+    using(async (t) => {
+      const html = page('<h1>自由</h1><div><svg></svg> 带图标 <b>x</b></div><ul>\n  <li id="a" class="c">甲</li>\n</ul><script>1</script>', FREE)
+      const { json: doc } = await t.api('POST', '/documents', { html })
+      const shown = await (await t.request(`/d/${doc.id}/raw?edit=1`)).text()
+      assert.ok(shown.indexOf('free-edit.js') > 0 && shown.indexOf('free-edit.js') < shown.indexOf('<script>1'))
+      assert.match(shown, /<h1 data-edit="0">自由<\/h1><div><svg><\/svg><edit-text data-edit="1"> 带图标 <b>x<\/b><\/edit-text><\/div>/)
+      assert.doesNotMatch(await (await t.request(`/d/${doc.id}/raw`)).text(), /data-edit|free-edit/)
+      const { json: open } = await t.api('GET', `/documents/${doc.id}/content`)
+      assert.equal(open.html, html)
+      const save = (changes: object, base = open.updated_at) => t.api('PUT', `/documents/${doc.id}/content`, { base, html, changes })
+      const { json: saved } = await save({ 0: ['更自由'], 1: [' 换了'], 2: ['甲', '乙'] })
+      assert.equal(saved.title, '更自由', '标题跟着大标题变')
+      assert.equal((await t.api('GET', `/documents/${doc.id}/source`)).text, html.replaceAll('自由<', '更自由<').replace('带图标 <b>x</b>', '换了').replace('甲</li>', '甲</li>\n  <li class="c">乙</li>'))
+      // 每次都从打开时的源码开始改，不会改两遍
+      const { json: again } = await save({ 2: [] }, saved.updated_at)
+      assert.equal((await t.api('GET', `/documents/${doc.id}/source`)).text, html.replace('<li id="a" class="c">甲</li>', ''))
+      assert.equal((await save({ 9: ['x'] }, again.updated_at)).status, 400)
+      assert.equal((await save({ 0: ['x', 'y'] }, again.updated_at)).status, 400)
     }))
   it('检查只指出会影响打开效果的问题', () =>
     using(async (t) => {

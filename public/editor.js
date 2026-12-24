@@ -1,409 +1,335 @@
-// 边写边预览，标出问题所在的行。飞书文档可以用 Markdown 编辑，HTML 始终是保存的原文。api、$、$$ 等来自先加载的 app.js
-{
-  const main = $('.editor-main')
-  const source = $('#source')
-  const lines = $('#lines')
-  const md = $('#md')
-  const mdTitle = $('#md-title')
-  const isMd = () => main.dataset.view === 'md'
-  const preview = $('#preview')
-  const state = $('#editor-state')
-  const { id } = main.dataset
-  let saved = source.value
-  /** 打开或切换到 Markdown 之后有没有改过。没改过就不重新生成 HTML，原文保持不变 */
-  let touched = false
-  let parts = md ? JSON.parse($('#md-parts').textContent) : []
-  const edit = () => (md && touched ? { title: mdTitle.value, markdown: md.value, parts } : undefined)
-  let scrolled = 0
+// 在网页上编辑，由 app.js 在切换到编辑模式时加载。api、$、toast 来自 app.js。
+// 这里负责打开、自动保存和切回阅读；飞书文档的编辑器在 editor-doc.js，自由排版在网页自己的框架里改（free-edit.js）
 
-  const count = () => source.value.split('\n').length
-  function number(marks = new Map()) {
-    lines.replaceChildren(
-      ...Array.from({ length: count() }, (_, i) => {
-        const span = document.createElement('span')
-        span.textContent = i + 1
-        if (marks.has(i + 1)) span.className = marks.get(i + 1)
-        return span
-      }),
-    )
-    lines.scrollTop = source.scrollTop
-  }
-  const paint = $('#paint')
-  const follow = () => {
-    lines.scrollTop = source.scrollTop
-    paint.style.translate = `${-source.scrollLeft}px ${-source.scrollTop}px`
-  }
-  source.addEventListener('scroll', follow, { passive: true })
+const SAVE_AFTER = 700
+/** 一直在输入时，最多隔这么久也存一次 */
+const SAVE_AT_LEAST = 5000
+/** 浏览器在关闭页面时最多还能发出这么多内容 */
+const KEEPALIVE_BYTES = 60_000
 
-  /** 着色后的文字垫在透明的输入框下面。内容特别长时不着色，保证输入流畅 */
-  const TAG = /(&lt;!--[\s\S]*?--&gt;)|(&lt;\/?[\w-]+)((?:\s+[\w:@-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'&]+))?)*)(\s*\/?&gt;)/g
-  const ATTR = /([\w:@-]+)(\s*=\s*)?("[^"]*"|'[^']*'|[^\s"'&]+)?/g
-  function color() {
-    const plain = source.value.length > 300_000
-    source.classList.toggle('is-plain', plain)
-    const text = plain ? '' : source.value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    paint.innerHTML = text.replace(TAG, (_, note, open, attrs, close) =>
-      note
-        ? `<span class="t-note">${note}</span>`
-        : `<span class="t-tag">${open}</span>${attrs.replace(ATTR, (_, name, eq = '', value = '') => `<span class="t-attr">${name}</span>${eq}${value && `<span class="t-text">${value}</span>`}`)}<span class="t-tag">${close}</span>`,
-    )
-    follow()
-  }
+/** @returns {{ change, settle, finish, close }} collect 给出要提交的内容，saved 在每次保存后调用 */
+function createSaver({ id, base, collect, saved }) {
+  const state = $('#save-state')
+  const path = `/documents/${id}/content`
+  const events = new AbortController()
+  const { signal } = events
+  /** 每改一次加一，用来判断保存期间又改过没有 */
+  let version = 0
+  let stored = 0
+  let running
+  let timer
+  let since = 0
+  let failures = 0
+  let blocked = false
+  let edited = false
 
-  /** Markdown 的着色层只改颜色，不改粗细和字号，否则换行会和输入框对不上 */
-  function colorMd() {
-    const soft = (s) => `<span class="m-soft">${s}</span>`
-    const mark = (s) => `<span class="m-mark">${s}</span>`
-    const code = (s) => `<span class="m-code">${s}</span>`
-    const INLINE = /(`+)(?:(?!\1).)+\1|\$(?![\s$])[^$]+?\$(?!\d)|(\*\*|~~|\*)(?=\S)|&lt;\/?[a-z][^\n]*?&gt;|(!?\[)([^\]\n]*)(\]\([^)\n]*\)(?:\{[^}\n]*\})?)/gi
-    const inline = (s) => s.replace(INLINE, (all, tick, star, open, label, close) => (star ? soft(all) : open ? soft(open) + label + soft(close) : tick || all.startsWith('$') ? code(all) : soft(all)))
-    let fence = ''
-    const text = md.value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    $('#md-paint').innerHTML = `${text
-      .split('\n')
-      .map((line) => {
-        const [, tick] = line.match(/^\s*(`{3,}|~{3,})/) ?? []
-        if (fence || tick) {
-          if (!fence) fence = tick
-          else if (tick?.startsWith(fence)) fence = ''
-          return code(line)
-        }
-        if (/^(:{3,}|\+{3,}\s*$|-{3,}\s*$|\{.*\}\s*$|\[\[图 \d+\]\]|\$\$)/.test(line)) return mark(line)
-        if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) return soft(line)
-        if (/^\s*\|/.test(line)) return inline(line).replace(/\|/g, soft('|'))
-        const [, lead = '', rest = line] = line.match(/^(#{1,6} |\s*(?:&gt; ?)+|\s*(?:[-*+]|\d+[.)]) (?:\[[ x]\] )?)(.*)$/i) ?? []
-        return (lead && mark(lead)) + inline(rest)
-      })
-      .join('\n')}\n`
-  }
-
-  /** 光标移到 Markdown 的某一行 */
-  function gotoMd(line) {
-    const rows = md.value.split('\n')
-    const at = rows.slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0)
-    selectTab('source')
-    md.focus({ preventScroll: true })
-    md.setSelectionRange(at, at + rows[line - 1].length)
-    // 着色层的文字位置与输入框一致，借它算出这一行在哪里
-    const walker = document.createTreeWalker($('#md-paint'), NodeFilter.SHOW_TEXT)
-    let rest = at
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (rest <= node.length) {
-        const range = document.createRange()
-        range.setStart(node, rest)
-        const box = $('#md-page')
-        box.scrollTop += range.getBoundingClientRect().top - box.getBoundingClientRect().top - 120
-        return
-      }
-      rest -= node.length
-    }
-  }
-
-  function goto(line) {
-    if (isMd()) return gotoMd(line)
-    const at = source.value.split('\n').slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0)
-    const end = source.value.indexOf('\n', at)
-    selectTab('source')
-    source.focus()
-    source.setSelectionRange(at, end < 0 ? source.value.length : end)
-    source.scrollTop = (line - 6) * Number.parseFloat(getComputedStyle(source).lineHeight)
-  }
-
-  function report(result) {
-    const marks = new Map()
-    const items = [
-      ...result.missing.map((ref) => ({ level: 'error', message: `文件还没有上传：${ref}`, hint: '点「插入文件」，选择同名文件', lines: [] })),
-      ...result.problems,
-    ]
-    for (const p of items) for (const line of p.lines) if (marks.get(line) !== 'error') marks.set(line, p.level)
-    const box = $(isMd() ? '.editor-md .editor-problems' : '.editor-source .editor-problems')
-    box.replaceChildren(
-      ...items.map((p) => {
-        const row = document.createElement('div')
-        row.className = `problem is-${p.level}`
-        for (const line of p.lines.slice(0, 6)) {
-          const button = Object.assign(document.createElement('button'), { type: 'button', textContent: `第 ${line} 行` })
-          button.addEventListener('click', () => goto(line))
-          row.append(button)
-        }
-        row.append(Object.assign(document.createElement('span'), { textContent: p.message + (p.hint ? `。${p.hint}` : '') }))
-        return row
-      }),
-    )
-    if (!isMd()) number(marks)
-  }
-
-  const mark = (text, bad = false) => {
+  const dirty = () => version !== stored
+  const show = (text, bad = false) => {
     state.textContent = text
     state.classList.toggle('is-bad', bad)
   }
-  const dirty = () => touched || source.value !== saved
-
-  // 预览重新加载后回到原来的位置
-  addEventListener('message', (e) => {
-    if (e.source === preview.contentWindow && typeof e.data?.scrolled === 'number') scrolled = e.data.scrolled
-  })
-  preview.addEventListener('load', () => {
-    const inner = main.dataset.mode === 'free' ? null : preview.contentWindow
-    if (!inner) return preview.contentWindow.postMessage({ scrollTo: scrolled }, '*')
-    inner.scrollTo(0, scrolled)
-    inner.addEventListener('scroll', () => (scrolled = inner.scrollY), { passive: true })
-  })
-
-  let timer
-  let running = false
-  async function refresh() {
-    if (running) return schedule()
-    running = true
-    try {
-      const sent = edit()
-      const result = await api('PUT', `/documents/${id}/draft`, { html: source.value, edit: sent })
-      $('#editor-title').textContent = result.title
-      report(result)
-      if (result.mode !== main.dataset.mode) {
-        // 源码里改了模式，预览框的隔离方式不同，保存后重新打开
-        mark('写作方式已改变，保存后生效', true)
-      } else preview.src = `/d/${id}/raw?draft=${Date.now()}`
-    } catch (err) {
-      mark(err.message, true)
-    } finally {
-      running = false
-    }
-  }
-  const schedule = () => {
+  function schedule(delay) {
     clearTimeout(timer)
-    timer = setTimeout(refresh, 500)
+    timer = setTimeout(() => save().catch(() => {}), delay)
+  }
+  function change() {
+    version++
+    edited = true
+    since ||= Date.now()
+    if (blocked) return
+    if (!failures) show('正在保存')
+    if (!running) schedule(Math.min(SAVE_AFTER, Math.max(0, since + SAVE_AT_LEAST - Date.now())))
   }
 
-  const changed = () => {
-    touched = true
-    mark('未保存')
-    schedule()
+  async function send(extra = {}) {
+    const at = version
+    since = 0
+    const result = await api('PUT', path, { base, ...collect(), ...extra })
+    base = result.updated_at
+    stored = at
+    failures = 0
+    saved(result)
   }
-  md?.addEventListener('input', () => {
-    colorMd()
-    changed()
-  })
-  mdTitle?.addEventListener('input', changed)
-  mdTitle?.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' || e.isComposing) return
-    e.preventDefault()
-    md.focus()
-    md.setSelectionRange(0, 0)
-  })
-  $('#md-page')?.addEventListener('click', (e) => e.target.id === 'md-page' && md.focus())
-
-  source.addEventListener('input', () => {
-    color()
-    if (lines.childElementCount !== count()) number()
-    mark(dirty() ? '未保存' : '')
-    schedule()
-  })
-
-  async function save() {
-    const html = source.value
-    const sent = edit()
-    mark('正在保存…')
-    try {
-      const result = await api('PUT', `/documents/${id}`, { html, edit: sent })
-      saved = result.html ?? html
-      if (sent) {
-        // 保存期间没有继续写，HTML 就和 Markdown 一致了
-        if (source.value === html) source.value = saved
-        touched = md.value !== sent.markdown || mdTitle.value !== sent.title
+  /** 同一时间只有一次保存在进行。失败时抛出错误，并在后台重试 */
+  function save(extra) {
+    clearTimeout(timer)
+    running ??= send(extra)
+      .then(
+        () => show(dirty() ? '正在保存' : '已保存'),
+        (err) => {
+          if (err.code === 'CHANGED') {
+            blocked = true
+            show('在别处改过，没有保存', true)
+            if (!$('#changed').open) $('#changed').showModal()
+          } else {
+            show(`没有保存：${err.message}`, true)
+            schedule(Math.min(30_000, 1500 * 2 ** failures++))
+          }
+          throw err
+        },
+      )
+      .finally(() => {
+        running = undefined
+        if (dirty() && !blocked && !failures) schedule(SAVE_AFTER)
+      })
+    return running
+  }
+  async function settle() {
+    while (running || dirty()) {
+      if (blocked) {
+        $('#changed').open || $('#changed').showModal()
+        throw new Error('这篇文档在别处改过，先选择保留哪一份')
       }
-      mark(dirty() ? '未保存' : '已保存')
-      if (result.mode !== main.dataset.mode) location.reload()
-    } catch (err) {
-      mark(err.message, true)
+      await (running ?? save())
     }
   }
-  $('#save').addEventListener('click', save)
+
+  $('#changed').addEventListener('click', async (e) => {
+    const choice = e.target.closest('[data-resolve]')?.dataset.resolve
+    if (!choice) return
+    $('#changed').close()
+    if (choice === 'load') {
+      stored = version
+      return reloadPage()
+    }
+    blocked = false
+    await save({ force: true }).catch(() => {})
+  }, { signal })
+  // 只能通过上面两个选项关闭
+  $('#changed').addEventListener('cancel', (e) => e.preventDefault(), { signal })
+
+  document.addEventListener('visibilitychange', () => document.hidden && dirty() && !blocked && save().catch(() => {}), { signal })
+  addEventListener('beforeunload', (e) => {
+    if (!dirty()) return
+    const body = JSON.stringify({ base, ...collect() })
+    if (!running && !blocked && new Blob([body]).size < KEEPALIVE_BYTES) {
+      fetch(`/api/v1${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body, keepalive: true })
+      stored = version
+    } else e.preventDefault()
+  }, { signal })
+  // 点本站的链接（切换文档、下载）时，存好再走
+  document.addEventListener('click', async (e) => {
+    const link = e.target.closest?.('a[href]')
+    if (!link || !dirty() || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || link.target === '_blank' || link.closest('.ed') || link.origin !== location.origin || link.getAttribute('href').startsWith('#')) return
+    e.preventDefault()
+    try {
+      await settle()
+      location.href = link.href
+    } catch {}
+  }, { signal, capture: true })
   addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
-      save()
+      dirty() ? save().catch(() => {}) : show('已保存')
     }
-  })
-  addEventListener('beforeunload', (e) => dirty() && e.preventDefault())
+  }, { signal })
 
-  // Tab 缩进；按 Esc 后可以用 Tab 离开输入框
-  let trap = true
-  source.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') trap = false
-    if (e.key !== 'Tab' || !trap || e.shiftKey) return
-    e.preventDefault()
-    document.execCommand('insertText', false, '  ')
-  })
-  source.addEventListener('focus', () => (trap = true))
+  return {
+    change, settle, show, signal,
+    /** 编辑结束：存好，并清理不再用到的文件 */
+    async finish() {
+      await settle()
+      if (edited) await send({ done: true })
+    },
+    /** 不再保存还没存的修改 */
+    discard() {
+      clearTimeout(timer)
+      stored = version
+    },
+    close() {
+      clearTimeout(timer)
+      events.abort()
+      show('')
+    },
+  }
+}
 
-  // ── Markdown 的工具栏和快捷键。用 insertText 写入，才能撤销 ──
-  const type = (text) => document.execCommand('insertText', false, text)
-  /** 光标所在的整行范围 */
-  const rows = () => {
-    const { value, selectionStart: a, selectionEnd: b } = md
-    const from = value.lastIndexOf('\n', a - 1) + 1
-    const to = value.indexOf('\n', b)
-    return [from, to < 0 ? value.length : to]
+/** 只能聊天的 AI 会输出一整篇 HTML。粘贴进来时用它作为这篇文档的内容，而不是贴成一堆源码。返回是不是这种情况 */
+function importPage(id, text, blank, saver) {
+  const html = text.trim().replace(/^```\w*\s*|\s*```$/g, '')
+  if (!/^(?:<!--[\s\S]*?-->\s*)?(?:<!doctype html|<html[\s>])/i.test(html)) return false
+  if (!blank && !confirm('粘贴的是一整篇网页，要用它替换现在的内容吗？')) return true
+  api('PUT', `/documents/${id}`, { html }).then(
+    () => {
+      saver.discard()
+      history.replaceState(null, '', location.pathname)
+      location.reload()
+    },
+    (err) => toast([err.message, err.hint].filter(Boolean).join('。'), 6000),
+  )
+  return true
+}
+
+export async function startEditing({ id, mode }) {
+  const data = await api('GET', `/documents/${id}/content`)
+  if (data.mode !== mode) {
+    location.reload()
+    return new Promise(() => {})
   }
-  const LEAD = /^(\s*)(#{1,6} |> |[-*+] \[[ x]\] |[-*+] |\d+[.)] )?/i
-  function apply(rule) {
-    md.focus()
-    if (rule.startsWith('^')) {
-      const lead = rule.slice(1)
-      const [from, to] = rows()
-      const lines = md.value.slice(from, to).split('\n')
-      const on = lines.every((l) => l.match(LEAD)[2] === lead)
-      const text = lines.map((l, i) => l.replace(LEAD, (_, space) => space + (on ? '' : lead.replace(/^1/, i + 1)))).join('\n')
-      md.setSelectionRange(from, to)
-      type(text)
-      if (lines.length > 1) md.setSelectionRange(from, from + text.length)
-      return
-    }
-    const { value, selectionStart: a, selectionEnd: b } = md
-    const picked = value.slice(a, b)
-    let [before, after = ''] = rule.split('|').length === 2 ? rule.split('|') : [rule]
-    if (rule.startsWith('\n')) {
-      // 整块内容前后各空一行
-      before = (a === 0 || value.slice(0, a).endsWith('\n\n') ? '' : value[a - 1] === '\n' ? '\n' : '\n\n') + before.slice(1)
-      if (b < value.length && value[b] !== '\n') after ? (after += '\n') : (before += '\n')
-    } else if (picked && value.slice(a - before.length, a) === before && value.slice(b, b + after.length) === after) {
-      // 已经加过，再点一次取消
-      md.setSelectionRange(a - before.length, b + after.length)
-      type(picked)
-      return md.setSelectionRange(a - before.length, b - before.length)
-    }
-    type(before + picked + after)
-    const at = a + before.length
-    if (after) md.setSelectionRange(at, at + picked.length)
+  const editor = await (mode === 'free' ? editFree : editDoc)(id, data)
+  document.body.classList.add('is-editing')
+  return {
+    settle: editor.saver.settle,
+    async stop() {
+      await editor.saver.finish()
+      await editor.close()
+      editor.saver.close()
+      document.body.classList.remove('is-editing')
+    },
   }
-  for (const button of $$('[data-md]')) {
-    button.addEventListener('mousedown', (e) => e.preventDefault())
-    button.addEventListener('click', () => apply(button.dataset.md))
+}
+
+const rename = (title) => {
+  const name = title.trim() || '未命名文档'
+  document.title = name
+  $('#reader-title').textContent = name
+  const current = $('#rail-list [aria-current]')
+  if (current) current.lastChild.textContent = name
+}
+
+// ───────────────────────── 飞书文档 ─────────────────────────
+
+/** 阅读和编辑时正文的顶层元素基本一一对应，按「第几个、离顶部多远」保持滚动位置 */
+const rowsOf = (article) => {
+  const all = [...($('.ed', article) ?? article).children].filter((el) => el.getClientRects().length)
+  return all.slice(Math.max(0, all.findIndex((el) => el.matches('.article-header'))))
+}
+function rememberPlace(article) {
+  if (scrollY < 40) return () => scrollTo({ top: 0, behavior: 'instant' })
+  const rows = rowsOf(article)
+  const at = rows.findIndex((el) => el.getBoundingClientRect().bottom > 90)
+  const top = rows[at]?.getBoundingClientRect().top
+  return (next) => {
+    const row = rowsOf(next)[at]
+    if (row) scrollBy({ top: row.getBoundingClientRect().top - top, behavior: 'instant' })
   }
-  md?.addEventListener('keydown', (e) => {
-    if (e.isComposing) return
-    const key = e.key.toLowerCase()
-    const rule = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && { b: '**|**', i: '*|*', k: '[|](https://)' }[key]
-    if (rule) {
-      e.preventDefault()
-      return apply(rule)
-    }
-    const { value, selectionStart: a, selectionEnd: b } = md
-    const [from, to] = rows()
-    const line = value.slice(from, a)
-    const [lead, space, item] = line.match(/^(\s*)([-*+] \[[ x]\] |[-*+] |\d+[.)] |> )/i) ?? []
-    if (key === 'enter' && !e.shiftKey && a === b && lead) {
-      e.preventDefault()
-      if (line === lead && a === to) {
-        // 空的一项再按回车，结束列表
-        md.setSelectionRange(from, a)
-        return type(space ? space.slice(2) + item : '\n')
+}
+
+async function editDoc(id, data) {
+  const { openDocument } = await import('./editor-doc.js')
+  const article = $('.article')
+  const main = $('.reader-article')
+  const wordsOf = ({ word_count }) => `共 ${word_count.toLocaleString('zh-CN')} 字`
+  let toc = data.toc_html
+  let doc
+
+  const saver = createSaver({
+    id, base: data.updated_at,
+    collect: () => doc.collect(),
+    saved(result) {
+      doc.update(result)
+      doc.setMeta(`刚刚修改，${wordsOf(result)}`)
+      if (result.toc_html !== toc) {
+        toc = result.toc_html
+        $('.toc')?.remove()
+        main.insertAdjacentHTML('afterend', toc)
+        document.dispatchEvent(new Event('article:change'))
       }
-      const next = item.replace(/\d+/, (n) => Number(n) + 1).replace(/\[x\]/i, '[ ]')
-      return type(`\n${space}${next}`)
-    }
-    if (key === 'escape') trap = false
-    if (key === 'tab' && trap) {
+      document.dispatchEvent(new CustomEvent('doc:saved', { detail: result }))
+    },
+  })
+
+  const restore = rememberPlace(article)
+  const next = article.cloneNode(false)
+  next.classList.add('is-editing')
+  const cover = $(':scope > .doc-cover', article)
+  if (cover) next.append(cover.cloneNode())
+  const mount = document.createElement('div')
+  next.append(mount)
+  article.replaceWith(next)
+  try {
+    doc = await openDocument({ id, mount, data, meta: $('.article-meta', article)?.textContent ?? wordsOf(data), saver, onTitle: rename, onPage: (text, blank) => importPage(id, text, blank, saver) })
+  } catch (err) {
+    next.replaceWith(article)
+    saver.close()
+    throw err
+  }
+  restore(next)
+  document.dispatchEvent(new Event('article:change'))
+  if (!data.content.content[0].content) doc.focusTitle()
+
+  return {
+    saver,
+    async close() {
+      const page = new DOMParser().parseFromString(await (await fetch(location.pathname)).text(), 'text/html')
+      // 编辑时可能加了公式或流程图，补上显示它们需要的文件
+      for (const el of page.head.querySelectorAll('link[rel="stylesheet"], script[src]')) {
+        const name = el.src ? 'src' : 'href'
+        if (document.head.querySelector(`[${name}="${el.getAttribute(name)}"]`)) continue
+        if (name === 'href') document.head.append(el)
+        else await loadScript(el.getAttribute('src'))
+      }
+      const back = rememberPlace(next)
+      doc.destroy()
+      $('.reader-columns').replaceWith(page.querySelector('.reader-columns'))
+      back($('.article'))
+      document.dispatchEvent(new Event('article:change'))
+    },
+  }
+}
+
+const loadScript = (src) =>
+  new Promise((done, fail) => document.head.append(Object.assign(document.createElement('script'), { src, onload: done, onerror: () => fail(new Error('没能加载显示图表的脚本，请刷新页面')) })))
+
+// ───────────────────────── 自由排版 ─────────────────────────
+
+/** 换成另一个地址的框架。等新的加载好再撤掉旧的，不会闪白 */
+function swapFrame(src) {
+  const old = $('.free-frame')
+  const next = old.cloneNode()
+  next.src = src
+  next.classList.add('is-loading')
+  return new Promise((done) => {
+    next.addEventListener('load', () => {
+      next.contentWindow.postMessage({ scrollTo: Number(old.dataset.scrolled ?? 0) }, '*')
+      next.classList.remove('is-loading')
+      old.remove()
+      done(next)
+    }, { once: true })
+    old.after(next)
+  })
+}
+
+async function editFree(id, data) {
+  const title = $('#reader-title')
+  const changes = {}
+  let name
+  const saver = createSaver({
+    id, base: data.updated_at,
+    collect: () => ({ html: data.html, changes, ...(name === undefined ? {} : { title: name }) }),
+    saved(result) {
+      if (document.activeElement !== title) rename(result.title)
+      document.dispatchEvent(new CustomEvent('doc:saved', { detail: result }))
+    },
+  })
+  const frame = await swapFrame(`/d/${id}/raw?edit=1`)
+  addEventListener('message', ({ source, data: message }) => {
+    if (source !== frame.contentWindow || !message?.edit) return
+    if (message.edit === 'save') return saver.settle().catch(() => {})
+    if (message.edit.page) return void importPage(id, message.edit.page, data.title === '未命名文档' && !Object.keys(changes).length, saver)
+    changes[message.edit.region] = message.edit.parts
+    saver.change()
+  }, { signal: saver.signal })
+
+  title.contentEditable = 'plaintext-only'
+  title.title = '点击修改网页标题'
+  title.addEventListener('input', () => {
+    name = title.textContent
+    saver.change()
+  }, { signal: saver.signal })
+  title.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault()
-      const lines = value.slice(from, to).split('\n')
-      if (!lead && lines.length === 1 && !e.shiftKey) return type('  ')
-      const text = lines.map((l) => (e.shiftKey ? l.replace(/^ {1,2}/, '') : `  ${l}`)).join('\n')
-      md.setSelectionRange(from, to)
-      type(text)
-      const moved = text.length - (to - from)
-      lines.length > 1 ? md.setSelectionRange(from, from + text.length) : md.setSelectionRange(Math.max(from, a + moved), Math.max(from, a + moved))
+      title.blur()
     }
-  })
-  md?.addEventListener('focus', () => (trap = true))
+  }, { signal: saver.signal })
 
-  // ── 切换 Markdown 和 HTML ──
-  for (const input of $$('[name="view"]')) {
-    input.addEventListener('change', async () => {
-      const view = input.value
-      try {
-        if (view === 'html' && touched) {
-          const sent = edit()
-          source.value = (await api('PUT', `/documents/${id}/draft`, { html: source.value, edit: sent })).html
-        } else if (view === 'md') {
-          const text = await api('POST', '/markdown', { html: source.value })
-          parts = text.parts
-          mdTitle.value = text.title
-          md.value = text.markdown
-        }
-      } catch (err) {
-        $(`[name="view"][value="${main.dataset.view}"]`).checked = true
-        return mark(err.message, true)
-      }
-      touched = false
-      main.dataset.view = view
-      setCookie('editor', view)
-      color()
-      number()
-      colorMd()
-      mark(dirty() ? '未保存' : '')
-      refresh()
-    })
+  return {
+    saver,
+    async close() {
+      title.removeAttribute('contenteditable')
+      title.removeAttribute('title')
+      await swapFrame(`/d/${id}/raw?review`)
+    },
   }
-
-  // ── 图片和附件 ──
-  async function insert(files) {
-    for (const file of files) {
-      const name = file.name || `图片-${Date.now()}.png`
-      const missing = [...$$('.problem span')].map((s) => s.textContent.match(/^文件还没有上传：(.*?)。/)?.[1]).find((ref) => ref?.split('/').pop() === name)
-      const ref = missing ?? `./files/${name}`
-      mark(`正在上传 ${name}`)
-      try {
-        await api('PUT', `/documents/${id}/files?ref=${encodeURIComponent(ref)}`, file)
-        if (!missing) {
-          const isImage = file.type.startsWith('image/')
-          const tag = isMd() && isImage ? `![](${/[\s()]/.test(ref) ? `<${ref}>` : ref})` : isImage ? `<img src="${ref}">` : `<file src="${ref}"></file>`
-          if (isMd()) apply(`\n${tag}\n`)
-          else {
-            source.focus()
-            type(tag)
-          }
-        }
-        mark('未保存')
-        await refresh()
-      } catch (err) {
-        mark(err.message, true)
-      }
-    }
-  }
-  $('#insert-file').addEventListener('change', (e) => {
-    insert([...e.target.files])
-    e.target.value = ''
-  })
-  const pick = (e, files) => {
-    if (!files?.length) return
-    e.preventDefault()
-    insert([...files])
-  }
-  for (const box of [source, md].filter(Boolean)) {
-    box.addEventListener('paste', (e) => pick(e, e.clipboardData.files))
-    box.addEventListener('drop', (e) => pick(e, e.dataTransfer.files))
-  }
-
-  // ── 风格和配色 ──
-  $('#look')?.addEventListener('change', (e) => {
-    const { name } = e.target
-    const tag = e.target.value ? `<meta name="${name}" content="${e.target.value}">` : ''
-    const html = source.value
-    const existing = new RegExp(`<meta\\s+name="${name}"[^>]*>\\n?`, 'i')
-    source.value = existing.test(html) ? html.replace(existing, tag && `${tag}\n`) : html.replace(/<title/i, `${tag}\n<title`)
-    source.dispatchEvent(new Event('input'))
-  })
-
-  // ── 窄屏切换 ──
-  function selectTab(name) {
-    main.dataset.tab = name
-    for (const tab of $$('[data-tab]', $('.editor-tabs'))) tab.setAttribute('aria-selected', String(tab.dataset.tab === name))
-  }
-  for (const tab of $$('.editor-tabs [data-tab]')) tab.addEventListener('click', () => selectTab(tab.dataset.tab))
-
-  number()
-  color()
-  if (md) colorMd()
-  refresh()
 }

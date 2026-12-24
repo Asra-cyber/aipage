@@ -55,9 +55,7 @@ body {
 .indent { text-indent: 2em; }
 .block-bg { padding: 6px 10px; border-radius: 6px; }
 .nest { padding-left: 24px; }
-.blank { height: 6px; }
-.article .blank { margin: 0; }
-.article :where(td, th) > .blank { height: auto; }
+.blank { min-height: 1.65em; }
 
 .article a { color: var(--accent); text-underline-offset: 3px; text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
 .article a:hover { text-decoration-color: currentColor; }

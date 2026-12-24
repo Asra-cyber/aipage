@@ -7,8 +7,9 @@
     return node
   }
   const { id } = $('#reader-actions').dataset
-  const title = $('#reader-title').textContent
-  const frame = $('#free-frame')
+  const free = $('#reader-actions').dataset.mode === 'free'
+  /** 切换编辑时框架会换成新的一个，每次都重新找 */
+  const frames = () => [...document.querySelectorAll('.free-frame')]
   const panel = $('#review')
   const list = $('#review-list')
   const foot = $('#review-foot')
@@ -20,6 +21,7 @@
 
   let comments = []
   let version = 0
+  let newer = 0
   let agent = ''
   let active = ''
   /** 正在写的内容：{ pick } 是新评论，{ editing } 是修改，{ replying } 是回复 */
@@ -34,26 +36,43 @@
       toggle(true)
       select(message.id, false)
     }
-    if (message.type === 'ready') {
-      const top = Number(sessionStorage.getItem(`scroll:${id}`) ?? 0)
-      sessionStorage.removeItem(`scroll:${id}`)
-      if (top) frame.contentWindow.postMessage({ scrollTo: top }, '*')
-      mark()
-    }
+    if (message.type === 'ready') mark()
   }
   let scrolled = 0
-  if (frame) {
-    const send = (message) => frame.contentWindow.postMessage({ aipage: message }, '*')
-    marker = { show: (marks, current) => send({ type: 'show', marks, active: current }), focus: (which) => send({ type: 'focus', id: which }), clear: () => send({ type: 'clear' }) }
+  /** 编辑时不能圈选，也不标记：内容正在变 */
+  const idle = { show() {}, focus() {}, clear() {}, destroy() {} }
+  if (free) {
+    const send = (message) => frames().forEach((f) => f.contentWindow?.postMessage({ aipage: message }, '*'))
+    marker = { show: (marks, current) => send({ type: 'show', marks, active: current }), focus: (which) => send({ type: 'focus', id: which }), clear: () => send({ type: 'clear' }), destroy() {} }
     addEventListener('message', (e) => {
-      if (e.source !== frame.contentWindow || !e.data) return
-      if (e.data.aipage) receive(e.data.aipage)
+      const from = frames().find((f) => f.contentWindow === e.source)
+      if (!from || !e.data) return
+      if (e.data.aipage) {
+        const top = Number(sessionStorage.getItem(`scroll:${id}`) ?? 0)
+        if (e.data.aipage.type === 'ready' && top) {
+          sessionStorage.removeItem(`scroll:${id}`)
+          from.contentWindow.postMessage({ scrollTo: top }, '*')
+        }
+        receive(e.data.aipage)
+      }
       if (typeof e.data.scrolled === 'number') {
         if (writing?.box) placeComposer(writing.box, e.data.scrolled - writing.from)
         scrolled = e.data.scrolled
       }
     })
-  } else marker = window.createMarker($('.article'), receive)
+  } else {
+    const attach = () => {
+      marker?.destroy()
+      const article = $('.article')
+      marker = article.classList.contains('is-editing') ? idle : window.createMarker(article, receive)
+      if (marker === idle && writing) stop()
+      mark()
+    }
+    marker = idle
+    addEventListener('DOMContentLoaded', attach, { once: true })
+    // 在阅读和编辑之间切换后，正文是新的一份
+    document.addEventListener('article:change', attach)
+  }
 
   /** 框架里的网页看不到评论内容，只知道要标出哪里 */
   const mark = () => {
@@ -89,8 +108,15 @@
   let shown = ''
   async function load(quiet = false) {
     const data = await call('GET', `/documents/${id}/comments`, undefined, quiet)
-    if (version && data.version !== version) return renew()
-    version = data.version
+    if (version && data.version !== version) {
+      if (!editing) return renew()
+      // 可能是自己刚保存、结果还没有返回；下一次仍然对不上，才是别处改过
+      if (newer === data.version) refresh.hidden = false
+      newer = data.version
+    } else {
+      version = data.version
+      newer = 0
+    }
     const now = JSON.stringify(data)
     if (now === shown) return
     shown = now
@@ -101,16 +127,28 @@
 
   /** 内容有了新版本。正在写东西时不打断，由用户自己刷新 */
   function renew() {
-    const busy = writing || $('dialog[open]') || (!frame && !getSelection().isCollapsed) || $('.palette-menu[open]')
+    const busy = writing || $('dialog[open]') || (!free && !getSelection().isCollapsed) || $('.palette-menu[open]')
     if (busy) return void (refresh.hidden = false)
     reload()
   }
   function reload() {
-    if (frame) sessionStorage.setItem(`scroll:${id}`, scrolled)
+    if (free) sessionStorage.setItem(`scroll:${id}`, scrolled)
     sessionStorage.setItem('switched', '内容已更新')
-    location.reload()
+    reloadPage()
   }
-  refresh.addEventListener('click', reload)
+  refresh.addEventListener('click', async () => {
+    // 正在编辑并且有没存的修改时，由编辑器问用户保留哪一份
+    try {
+      await settle()
+      reload()
+    } catch {}
+  })
+  // 自己在网页上的修改，不需要刷新
+  document.addEventListener('doc:saved', ({ detail }) => {
+    version = Date.parse(detail.updated_at)
+    newer = 0
+    refresh.hidden = true
+  })
 
   // ── 打开和收起 ──
   function toggle(open, remember = true) {
@@ -135,7 +173,7 @@
   const narrow = matchMedia('(max-width: 860px)')
   function placeComposer(box, moved = 0) {
     if (narrow.matches || !box) return composer.removeAttribute('style')
-    const base = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 }
+    const base = free ? frames()[0].getBoundingClientRect() : { left: 0, top: 0 }
     const [width, height] = [composer.offsetWidth, composer.offsetHeight]
     const left = Math.max(12, Math.min(base.left + box.right - width / 2, innerWidth - width - 12))
     let top = base.top + box.bottom + 10 - moved
@@ -144,7 +182,7 @@
     composer.style.top = `${top}px`
   }
   function compose(what, box) {
-    writing = { ...what, box, from: frame ? scrolled : scrollY }
+    writing = { ...what, box, from: free ? scrolled : scrollY }
     composer.hidden = false
     input.value = what.editing?.notes.at(-1).text ?? ''
     $('.button-primary', composer).textContent = what.editing ? '保存' : what.replying ? '回复' : '添加'
@@ -165,7 +203,7 @@
     input.style.height = `${Math.min(input.scrollHeight + 2, 260)}px`
   }
   input.addEventListener('input', fit)
-  addEventListener('scroll', () => writing?.box && !frame && placeComposer(writing.box, scrollY - writing.from), { passive: true })
+  addEventListener('scroll', () => writing?.box && !free && placeComposer(writing.box, scrollY - writing.from), { passive: true })
   composer.addEventListener('submit', async (e) => {
     e.preventDefault()
     const text = input.value.trim()
@@ -197,11 +235,11 @@
       composer.requestSubmit()
     }
   })
-  $('#review-page').addEventListener('click', (e) => compose({}, frame ? undefined : e.currentTarget.getBoundingClientRect()))
+  $('#review-page').addEventListener('click', (e) => compose({}, free ? undefined : e.currentTarget.getBoundingClientRect()))
 
   // ── 列表 ──
   const button = (text, onclick, className = 'text-button') => el('button', { type: 'button', className, textContent: text, onclick })
-  const boxOf = (node) => (frame ? undefined : node.getBoundingClientRect())
+  const boxOf = (node) => (free ? undefined : node.getBoundingClientRect())
 
   /** 没变的部分很长时只留两头 */
   const brief = (text, first, last) => (text.length <= 48 ? text : `${first ? '' : text.slice(0, 18)}…${last ? '' : text.slice(-18)}`)
@@ -265,7 +303,7 @@
   const promptText = () => {
     const open = comments.filter((c) => c.state === 'open')
     const lines = open.map((c, i) => `${i + 1}. ${c.kind === 'page' ? '全文' : `第 ${c.line} 行${c.quote ? `「${c.quote.replace(/\s+/g, ' ').slice(0, 80)}」` : `，${c.label}`}`}：${c.notes.filter((n) => n.author === 'user').at(-1).text}`)
-    return `请按我的评论修改《${title}》。\n\n能运行命令的话，运行 aipage comments ${id} 取回评论和对应的源码，改完提交，再用 aipage reply 逐条回复。\n不能运行命令的话，按下面的内容改，改完输出完整的 HTML。\n\n${lines.join('\n')}`
+    return `请按我的评论修改《${$('#reader-title').textContent}》。\n\n能运行命令的话，运行 aipage comments ${id} 取回评论和对应的源码，改完提交，再用 aipage reply 逐条回复。\n不能运行命令的话，按下面的内容改，改完输出完整的 HTML。\n\n${lines.join('\n')}`
   }
 
   function footer() {
@@ -276,6 +314,11 @@
     if (drafts) {
       kids.push(button(`交给 AI（${drafts}）`, async () => {
         copied = false
+        try {
+          await settle()
+        } catch {
+          return
+        }
         const sent = await act('POST', `/documents/${id}/comments/submit`)
         if (sent && agent !== 'waiting') copied = await window.copyText(promptText())
         render()
@@ -315,7 +358,7 @@
   }
 
   // ── 定时看看有没有变化 ──
-  const pause = () => (agent || comments.some((c) => c.state === 'open') ? 2500 : 6000)
+  const pause = () => (newer ? 1500 : agent || comments.some((c) => c.state === 'open') ? 2500 : 6000)
   let timer
   const poll = async () => {
     clearTimeout(timer)
@@ -325,5 +368,5 @@
   document.addEventListener('visibilitychange', () => document.hidden || poll())
   poll()
   // 流程图画好后位置会变
-  if (!frame) addEventListener('load', () => setTimeout(mark, 800))
+  if (!free) addEventListener('load', () => setTimeout(mark, 800))
 })()

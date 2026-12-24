@@ -63,7 +63,6 @@ for (const button of $$('[data-theme-toggle]')) {
     const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
     root.dataset.theme = dark ? 'light' : 'dark'
     setCookie('theme', root.dataset.theme)
-    $('#preview')?.contentWindow.location.reload()
   })
 }
 
@@ -138,13 +137,13 @@ const blank = ({ mode, style, palette }) => `<!DOCTYPE html>
 ${mode === 'feishu' && palette ? `<meta name="palette" content="${escapeHtml(palette)}">\n` : ''}${mode === 'free' ? `<meta name="viewport" content="width=device-width, initial-scale=1">\n<meta name="mode" content="free">\n${style ? `<meta name="style" content="${escapeHtml(style)}">\n` : ''}` : ''}<title>未命名文档</title>
 </head>
 <body>
-${mode === 'free' ? '<header class="cover">\n  <h1>标题</h1>\n  <p class="lead">一两句话说清楚这页讲什么</p>\n</header>\n<main>\n<section>\n  <h2>小标题</h2>\n  <p>正文</p>\n</section>\n</main>' : '<p>正文</p>'}
+${mode === 'free' ? '<header class="cover">\n  <h1>标题</h1>\n  <p class="lead">一两句话说清楚这页讲什么</p>\n</header>\n<main>\n<section>\n  <h2>小标题</h2>\n  <p>正文</p>\n</section>\n</main>' : '<p></p>'}
 </body>
 </html>
 `
 async function create(html) {
   const doc = await api('POST', '/documents', { html })
-  location.href = `/d/${doc.id}/edit`
+  location.href = `/d/${doc.id}/#edit`
 }
 for (const button of $$('[data-new]')) {
   button.addEventListener('click', async () => {
@@ -157,9 +156,15 @@ for (const button of $$('[data-new]')) {
   })
 }
 
+/** 打开着的编辑器，由 editor.js 提供 */
+let editing
+/** 离开、下载或转换之前，先把修改存好 */
+const settle = async () => editing?.settle()
+
 if ($('#doc-list')) setupHome()
 if ($('#templates')) setupTemplates()
 if ($('.reader-main')) setupReader()
+if ($('#view-switch')) setupEditing()
 if ($('#mode-switch')) setupSwitch()
 if ($('#publish')) setupPublish()
 
@@ -358,12 +363,58 @@ function setupReader() {
     }
   })
 
-  const heading = $('.article-header h1')
-  if (heading) {
-    new IntersectionObserver(([entry]) => $('.reader-bar').classList.toggle('is-scrolled', !entry.isIntersecting), {
-      rootMargin: '-54px 0px 0px',
-    }).observe(heading)
+  const scrolled = new IntersectionObserver((entries) => $('.reader-bar').classList.toggle('is-scrolled', !entries.at(-1).isIntersecting), { rootMargin: '-54px 0px 0px' })
+  const watchTitle = () => {
+    scrolled.disconnect()
+    if ($('.article-header h1')) scrolled.observe($('.article-header h1'))
   }
+  watchTitle()
+  document.addEventListener('article:change', watchTitle)
+}
+
+// ───────────────────────── 阅读和编辑 ─────────────────────────
+/** 刷新后仍然留在编辑模式 */
+function reloadPage() {
+  if (editing) history.replaceState(null, '', `${location.pathname}#edit`)
+  location.reload()
+}
+
+function setupEditing() {
+  const box = $('#view-switch')
+  const { id, mode } = $('#reader-actions').dataset
+  const input = (view) => $(`input[value="${view}"]`, box)
+  const load = () => import('/static/editor.js')
+  // 自由排版在框架里显示，记着滚动到哪里，切换后停在原处
+  addEventListener('message', (e) => {
+    const frame = $('.free-frame')
+    if (frame && e.source === frame.contentWindow && typeof e.data?.scrolled === 'number') frame.dataset.scrolled = e.data.scrolled
+  })
+
+  async function setView(view) {
+    if ((view === 'edit') === Boolean(editing) || box.classList.contains('is-busy')) return
+    input(view).checked = true
+    box.classList.add('is-busy')
+    try {
+      if (view === 'edit') {
+        editing = await (await load()).startEditing({ id, mode })
+        history.replaceState(null, '', '#edit')
+      } else {
+        await editing.stop()
+        editing = undefined
+        history.replaceState(null, '', location.pathname)
+      }
+    } catch (err) {
+      input(editing ? 'edit' : 'read').checked = true
+      toast([err.message, err.hint].filter(Boolean).join('。'), 6000)
+    } finally {
+      box.classList.remove('is-busy')
+    }
+  }
+  box.addEventListener('change', (e) => setView(e.target.value))
+  box.addEventListener('pointerenter', load, { once: true })
+  const fromHash = () => location.hash === '#edit' && setView('edit')
+  addEventListener('hashchange', fromHash)
+  fromHash()
 }
 
 // ── 换配色、换风格 ──
@@ -371,10 +422,11 @@ for (const button of $$('.palette-list button')) {
   button.addEventListener('click', async () => {
     const [[name, value]] = Object.entries(button.dataset)
     try {
+      await settle()
       await api('PUT', `/documents/${$('#reader-actions').dataset.id}/${name}`, { [name]: value })
-      location.reload()
+      reloadPage()
     } catch (err) {
-      alert(err.message)
+      toast(err.message)
     }
   })
 }
@@ -394,9 +446,10 @@ function setupSwitch() {
   async function change(use) {
     box.classList.add('is-busy')
     try {
+      await settle()
       const { lost } = await api('POST', `/documents/${$('#reader-actions').dataset.id}/mode`, { mode: other.value, use })
       sessionStorage.setItem('switched', `已换成${label(other)}${lost.length ? `，没能带过去：${lost.join('、')}` : ''}。随时可以切回${label(current)}`)
-      location.reload()
+      reloadPage()
     } catch (err) {
       box.classList.remove('is-busy')
       current.checked = true
@@ -527,6 +580,7 @@ function setupPublish() {
     $('#publish-stage').textContent = '准备中'
     $('#publish-progress').value = 0
     try {
+      await settle()
       await api('POST', `/documents/${id}/publish`, { as_new: button.dataset.publish === 'new', choices, folder: $('#publish-folder').value })
       await watch()
     } catch (err) {
@@ -545,6 +599,13 @@ function setupPublish() {
     if (dialog.dataset.state === 'done') loadPlan()
   }
   $('#publish-open').addEventListener('click', openDialog)
+  // 编辑后飞书文档就不是最新的了
+  document.addEventListener('doc:saved', ({ detail: { cloud } }) => {
+    if (dialog.dataset.state !== 'done' || !cloud.outdated) return
+    $('#publish-summary').textContent = '转换之后又有修改，还没有同步到飞书文档。'
+    box.dataset.outdated = '1'
+    updateButton.hidden = false
+  })
   if (dialog.dataset.state === 'working') watch()
   if (location.hash === '#publish') {
     history.replaceState(null, '', location.pathname)

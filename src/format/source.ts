@@ -96,3 +96,12 @@ export function setMeta(html: string, name: string, value: string): string {
   if (!tag) return html
   return /<title/i.test(html) ? html.replace(/<title/i, (m) => `${tag}\n${m}`) : `${tag}\n${html}`
 }
+
+/** 修改标题，其余源码保持不变 */
+export function setTitle(html: string, title: string): string {
+  const tag = `<title>${title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</title>`
+  const source = readSource(html)
+  const at = childElements(source.head).find((e) => e.tagName === 'title')?.sourceCodeLocation
+  if (at) return source.html.slice(0, at.startOffset) + tag + source.html.slice(at.endOffset)
+  return /<head[^>]*>/i.test(source.html) ? source.html.replace(/<head[^>]*>/i, (m) => `${m}\n${tag}`) : `${tag}\n${source.html}`
+}

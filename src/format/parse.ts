@@ -72,11 +72,13 @@ export interface ParseOptions {
   data?: (ref: string) => string | undefined
   /** 列出没有标来源的数字。文档里用过 source 时总会列出 */
   sources?: boolean
+  /** 给编辑器用：自动生成的编号和来源列表不放进内容，否则保存时会写进源码 */
+  editing?: boolean
 }
 
 /** 把符合飞书文档格式的 HTML 解析成飞书文档的块结构，同时列出不符合的地方 */
 export function parseCloudDoc(source: Source, timeZone: string, options: ParseOptions = {}): CloudDoc {
-  const parser = new Parser(source, timeZone, options.data ?? (() => undefined))
+  const parser = new Parser(source, timeZone, options)
   let roots = parser.flow(source.body.childNodes)
   const first = parser.blocks.get(roots[0] ?? '')
   let { title, titleLine } = source
@@ -90,8 +92,10 @@ export function parseCloudDoc(source: Source, timeZone: string, options: ParseOp
       parser.blocks.delete(first.block_id)
     }
   }
-  parser.numberHeadings(roots)
-  roots.push(...parser.sourceList())
+  if (!options.editing) {
+    parser.numberHeadings(roots)
+    roots.push(...parser.sourceList())
+  }
   if (options.sources || parser.usesSources) parser.checkSources()
   if (!title) parser.report('error', 1, '缺少标题', '在 <head> 里写 <title>文档标题</title>')
   if (source.cover && !isImageRef(source.cover)) parser.report('error', 1, `不支持的封面地址：${source.cover.slice(0, 60)}`)
@@ -104,6 +108,43 @@ export function parseCloudDoc(source: Source, timeZone: string, options: ParseOp
   return { title: (title || UNTITLED).slice(0, 800), titleLine, cover: source.cover, palette: paletteOf(source.palette).name, roots, blocks: parser.blocks, problems: parser.problems }
 }
 
+/** 正文里的一段：顶层的一个元素，或者连续的几个行内内容 */
+export interface Section {
+  /** 在源码里的位置 */
+  from: number
+  to: number
+  roots: string[]
+}
+
+/** 把正文按顶层元素分段。在网页上编辑后保存时，没有改过的段落按原来的源码写回去 */
+export function parseSections(source: Source, timeZone: string): { blocks: Map<string, Block>; sections: Section[] } {
+  const parser = new Parser(source, timeZone, { editing: true })
+  const sections: Section[] = []
+  const add = (nodes: Node[]) => {
+    const [first, last] = [nodes[0]?.sourceCodeLocation, nodes.at(-1)?.sourceCodeLocation]
+    const roots = first && last ? parser.flow(nodes) : []
+    if (roots.length) sections.push({ from: first!.startOffset, to: last!.endOffset, roots })
+  }
+  const visit = (nodes: Node[]) => {
+    let run: Node[] = []
+    for (const node of nodes) {
+      if (node.nodeName === '#comment') continue
+      if (isInline(node)) {
+        run.push(node)
+        continue
+      }
+      add(run)
+      run = []
+      const el = node as Element
+      if (CONTAINERS.has(el.tagName) && el.tagName !== 'figure' && !el.attrs.length) visit(el.childNodes)
+      else add([el])
+    }
+    add(run)
+  }
+  visit(source.body.childNodes)
+  return { blocks: parser.blocks, sections }
+}
+
 class Parser {
   readonly blocks = new Map<string, Block>()
   readonly problems: Problem[] = []
@@ -112,14 +153,16 @@ class Parser {
   private count = 0
   private readonly links: { target: string; line: number }[] = []
   private readonly data: (ref: string) => string | undefined
+  private readonly editing: boolean
   /** 数字的来源，按第一次出现的顺序编号 */
   private readonly notes = new Map<string, { number: number; line: number }>()
   usesSources = false
 
-  constructor(source: Source, timeZone: string, data: (ref: string) => string | undefined) {
+  constructor(source: Source, timeZone: string, { data, editing }: ParseOptions) {
     this.source = source
     this.timeZone = timeZone
-    this.data = data
+    this.data = data ?? (() => undefined)
+    this.editing = Boolean(editing)
   }
 
   /** 相同的问题合并成一条，列出所有行号 */
@@ -171,7 +214,13 @@ class Parser {
   private block(el: Element, style: BodyStyle): string[] {
     const ids = this.blockOf(el, style)
     const note = NOTED.has(el.tagName) ? attr(el, 'source')?.trim() : undefined
-    return note ? [...ids, this.noteLine(note, lineOf(el), el.tagName === 'table' ? undefined : 2)] : ids
+    if (note) ids.push(this.noteLine(note, lineOf(el), el.tagName === 'table' ? undefined : 2))
+    const [first, ...rest] = ids
+    const at = el.sourceCodeLocation
+    if (!this.editing || !first || !at || !(el.tagName === 'chart' || (el.tagName === 'table' && attr(el, 'data') !== undefined))) return ids
+    // 图表和引用数据的表格不能逐格修改，编辑时是一个整体，保存时写回原来的源码
+    this.blocks.get(first)!.local.raw = { html: this.source.html.slice(at.startOffset, at.endOffset), rest }
+    return [first]
   }
 
   private blockOf(el: Element, style: BodyStyle): string[] {
@@ -654,8 +703,8 @@ class Parser {
       const el = node
       const note = attr(el, 'source')?.trim()
       const inside = (extra: TextStyle) => {
-        this.collect(el.childNodes, { ...style, ...this.colors(el), ...extra }, out)
-        if (note) out.push(this.marker(note, lineOf(el)))
+        this.collect(el.childNodes, { ...style, ...this.colors(el), ...extra, ...(note && this.editing ? { source: note } : {}) }, out)
+        if (note && !this.editing) out.push(this.marker(note, lineOf(el)))
       }
       const styled = (element: TextElement) => {
         const body = Object.values(element)[0] as { text_element_style?: TextStyle }

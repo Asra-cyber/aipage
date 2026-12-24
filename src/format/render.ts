@@ -67,8 +67,12 @@ const svgUrl = (svg: string) => `data:image/svg+xml;base64,${Buffer.from(svg).to
 const missing = (kind: string, ref: string) =>
   `<div class="placeholder"><p class="placeholder-kind">${kind}还没有上传</p><p class="placeholder-reason">${esc(ref)}</p></div>`
 
+/** 代码着色。language 是 highlight.js 的语言名，没有时只转义 */
+export const highlight = (source: string, language?: string): string =>
+  language ? hljs.highlight(source, { language, ignoreIllegals: true }).value : esc(source)
+
 function codeBlock(source: string, name: string, language?: string, wrap = false) {
-  const body = language ? hljs.highlight(source, { language, ignoreIllegals: true }).value : esc(source)
+  const body = highlight(source, language)
   return (
     `<figure class="code"><figcaption><span>${esc(name)}</span><button type="button" data-copy>复制</button></figcaption>` +
     `<pre${classAttr(wrap && 'is-wrap')} tabindex="0"><code>${body}</code></pre></figure>`

@@ -16,6 +16,8 @@ export interface TextStyle {
   background_color?: number
   /** url 保存原始地址，提交给飞书时再编码；#id 指向文内标题 */
   link?: { url: string }
+  /** 数字的来源。只在编辑时使用，显示和提交时已经换成 [1] 这样的标记 */
+  source?: string
 }
 
 interface Styled {
@@ -95,6 +97,8 @@ export interface Local {
   alt?: string
   /** 图表和表格引用的数据文件 */
   data?: string
+  /** 编辑时作为一个整体的内容：原来的源码，以及跟它一起显示的其他块 */
+  raw?: { html: string; rest: string[] }
   width?: number
   diagram?: Diagram
   sheet?: SheetData
