@@ -330,11 +330,13 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     const health = await client.health()
     if (health.local) return loginLocal()
     if (!health.configured) throw new CliError('NOT_CONFIGURED', '服务还没有连接飞书应用', `在浏览器打开 ${client.url}/login 完成配置`)
+    // 登录完成前地址还没有记住，下一步命令必须带上，否则会连到默认的本机服务
+    const confirm = (code: string) => `aipage login --url ${client.url} --device-code ${code}`
     let deviceCode = flags['device-code']
     if (!deviceCode) {
       const device = await client.json<{ device_code: string; user_code: string; verification_url: string }>('POST', '/auth/device')
       const prompt = `请在浏览器中核对代码 ${device.user_code} 并点「允许」：\n${device.verification_url}`
-      if (flags['no-wait']) return print({ ...device, next: `确认后运行 aipage login --device-code ${device.device_code}` }, prompt)
+      if (flags['no-wait']) return print({ ...device, next: `确认后运行 ${confirm(device.device_code)}` }, prompt)
       process.stderr.write(`${prompt}\n`)
       if (process.stderr.isTTY) openBrowser(device.verification_url)
       deviceCode = device.device_code
@@ -345,7 +347,7 @@ const COMMANDS: Record<string, () => Promise<void>> = {
         client.saveToken(token)
         break
       }
-      if (flags['no-wait']) throw new CliError('AUTH_REQUIRED', '还没有在浏览器中确认登录', `aipage login --device-code ${deviceCode}`)
+      if (flags['no-wait']) throw new CliError('AUTH_REQUIRED', '还没有在浏览器中确认登录', confirm(deviceCode))
       await sleep(2000)
     }
     await COMMANDS.whoami!()

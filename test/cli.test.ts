@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { promisify } from 'node:util'
 import { CLI_PACKAGE } from '../src/export.ts'
-import { page, setup } from './helpers.ts'
+import { HOSTED, page, setup } from './helpers.ts'
 
 describe('npm 包', () => {
   it('包名是 aipage-cli，命令是 aipage，只会发布到公开的 npm 源', async () => {
@@ -100,5 +100,24 @@ describe('命令行', () => {
     const [flag, command, file] = await Promise.all([t.cli(['list', '--nope']), t.cli(['convert']), t.cli(['push', 'nope.html'])])
     assert.deepEqual([flag.code, command.code, file.code], [2, 2, 2])
     assert.match((await t.cli([])).stdout, /第一次使用先运行 aipage guide/)
+  })
+})
+
+describe('命令行连接别处的服务', () => {
+  it('登录分两步时，提示的命令带着服务地址，登录后记住地址', async () => {
+    const t = await setup({}, { BASE_URL: HOSTED })
+    try {
+      const { json: started } = await t.cli(['login', '--no-wait'])
+      const next = `aipage login --url ${t.url} --device-code ${started.device_code}`
+      assert.equal(started.next, `确认后运行 ${next}`)
+      const early = await t.cli(['login', '--no-wait', '--device-code', started.device_code])
+      assert.deepEqual([early.code, early.error.hint], [3, next])
+      await t.login()
+      await t.request('/auth/device', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `code=${started.user_code}` })
+      assert.equal((await t.cli(next.split(' ').slice(1))).json.feishu.name, '示例用户')
+      assert.equal(JSON.parse(readFileSync(join(t.home, 'config.json'), 'utf8')).url, t.url)
+    } finally {
+      t.close()
+    }
   })
 })
