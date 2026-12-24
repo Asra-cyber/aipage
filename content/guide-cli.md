@@ -8,7 +8,7 @@ aipage publish page.html    # 转成飞书文档并返回链接（仅飞书文�
 aipage export page.html -o 成品.html   # 导出可以单独发送的 HTML 文件
 ```
 
-推荐流程：写好文件，`check` 到没有 error；有图、表格或自由排版的内容，再运行 `shot`，打开返回的图片看一遍实际效果，按 `problems` 改好；然后 `push`，把返回的 `web_url` 给用户看。`shot` 需要这台电脑上有 Chrome 或 Edge，没有时跳过这一步，并告诉用户排版没有检查过。引用的本地图片和附件会一起上传。
+推荐流程：写好文件，`check` 到没有 error；有图、表格或自由排版的内容，再运行 `shot`，打开返回的图片看一遍实际效果，按 `problems` 改好；然后 `push`，把返回的 `web_url` 给用户看。数字多的文档再运行 `aipage check page.html --sources`，它会列出还没有标来源的数字。`shot` 需要这台电脑上有 Chrome 或 Edge，没有时跳过这一步，并告诉用户排版没有检查过。引用的本地图片和附件会一起上传。
 
 `publish` 会在用户的飞书里创建文档，只在用户要求时运行。返回 `FEISHU_LOGIN_REQUIRED` 时，请用户在浏览器打开提示里的地址登录。再次运行会更新同一篇，只改有变化的段落，同事在飞书里的修改和评论会保留；想先看会改哪些地方，加 `--dry-run`。返回 `CLOUD_CHANGED` 说明有些段落两边都改过，把 `conflicts` 里的内容给用户看，问清楚用哪一边，再加 `--use here` 或 `--use feishu` 重新运行。`--force` 会整篇重写、丢掉飞书里的修改和评论，只在用户明确要求时使用。
 

@@ -144,7 +144,7 @@ class Renderer {
       case Type.Bullet:
       case Type.Ordered:
         return (
-          `<li${b.block_type === Type.Ordered ? ` value="${number}"` : ''}${classAttr(...bodyClasses(style))}>` +
+          `<li${b.block_type === Type.Ordered ? ` value="${number}"` : ''}${b.local.anchor ? ` id="${esc(b.local.anchor)}"` : ''}${classAttr(...bodyClasses(style))}>` +
           `<div>${this.inline(b.text)}</div>${this.list(b.children)}</li>`
         )
       case Type.Todo: {
@@ -251,7 +251,7 @@ class Renderer {
   private image(b: Block): string {
     const { src, svg, width } = b.local
     const caption = b.image!.caption?.content ?? ''
-    if (svg) return figure(this.svg(svg, `alt="${esc(caption)}"${width ? ` style="width:${width}px"` : ''}`), b.image!.align, caption)
+    if (svg) return figure(this.svg(svg, `alt="${esc(caption || b.local.alt || '')}"${width ? ` style="width:${width}px"` : ''}`), b.image!.align, caption)
     const remote = /^(?:https?:|data:)/i.test(src!)
     const asset = remote ? { url: src!, size: 0 } as AssetInfo : this.options.asset(src!)
     if (!asset) return missing('图片', src!)

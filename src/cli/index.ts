@@ -60,10 +60,11 @@ const COMMAND_HELP: Record<string, string> = {
 从模板生成文件，可用的模板、配色和风格见 aipage guide。--palette 用于飞书文档，--style 用于自由排版。默认用 showcase（飞书文档）或 article（自由排版）。
   --force    覆盖已有的文件
 `,
-  check: `aipage check <文件>
+  check: `aipage check <文件> [--sources]
 
 返回 { ok, title, mode, problems: [{ level, message, hint, lines }], files }。
 error 必须修改，否则内容会丢失或不能转成飞书文档；warning 已经自动处理。有 error 时退出码为 4。
+  --sources    列出没有标来源的数字。文档里用过 source 时总会列出
 `,
   shot: `aipage shot <文件或 ID> [-o 路径] [--width 像素] [--dark]
 
@@ -210,7 +211,7 @@ function parse() {
         help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, json: { type: 'boolean' }, url: { type: 'string' },
         template: { type: 'string' }, mode: { type: 'string' }, style: { type: 'string' }, palette: { type: 'string' }, id: { type: 'string' }, new: { type: 'boolean' },
         force: { type: 'boolean' }, folder: { type: 'string' }, wait: { type: 'boolean' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
-        output: { type: 'string', short: 'o' }, width: { type: 'string' }, dark: { type: 'boolean' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
+        output: { type: 'string', short: 'o' }, width: { type: 'string' }, dark: { type: 'boolean' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'dry-run': { type: 'boolean' }, sources: { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
       },
     })
   } catch (err) {
@@ -277,16 +278,28 @@ function timeoutOf(fallback: number): number {
   return value * 1000
 }
 
+/** 源码里引用的数据文件，内容随源码一起送去检查 */
+function dataFiles(html: string, base: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [, ref] of html.matchAll(/<(?:chart|table)\b[^>]*?\sdata\s*=\s*["']([^"']+)["']/gi)) {
+    const file = localFile(ref!, base)
+    if (file && statSync(file).size <= 2 * 1024 * 1024) out[ref!] = readFileSync(file, 'utf8')
+  }
+  return out
+}
+const localFile = (ref: string, base: string) => [ref, safeDecode(ref)].map((r) => resolve(base, r.replace(/[?#].*$/, ''))).find((p) => statSync(p, { throwIfNoEntry: false })?.isFile())
+
 /** 保存文件，并上传新增或改过的图片和附件 */
 async function push(path: string): Promise<Saved> {
   const html = readInput(path)
   const key = path === '-' || flags.new ? '' : keyOf(path)
-  const saved = await (flags.id ? client.json<Saved>('PUT', docPath(flags.id), { html }) : client.json<Saved>('POST', '/documents', { html, key }))
   const base = path === '-' ? process.cwd() : dirname(resolve(path))
+  const data = dataFiles(html, base)
+  const saved = await (flags.id ? client.json<Saved>('PUT', docPath(flags.id), { html, data }) : client.json<Saved>('POST', '/documents', { html, key, data }))
   for (const file of saved.files) {
     // 只读取源码里确实写着的地址，服务端不能借此索要别的文件
     if (!html.includes(file.ref) && !html.includes(file.ref.replaceAll('&', '&amp;'))) continue
-    const local = [file.ref, safeDecode(file.ref)].map((ref) => resolve(base, ref.replace(/[?#].*$/, ''))).find((p) => statSync(p, { throwIfNoEntry: false })?.isFile())
+    const local = localFile(file.ref, base)
     if (!local) {
       if (!file.hash) saved.problems.push({ level: 'error', message: `找不到文件：${file.ref}`, hint: '检查路径，相对路径以 HTML 文件所在的目录为准', lines: linesOf(html, file.ref) })
       continue
@@ -343,10 +356,10 @@ const COMMANDS: Record<string, () => Promise<void>> = {
   async check() {
     const path = oneArg('文件')
     const html = readInput(path)
-    const result = await client.json<{ ok: boolean; title: string; mode: string; problems: Problem[]; files: string[] }>('POST', '/check', { html })
     const base = path === '-' ? process.cwd() : dirname(resolve(path))
+    const result = await client.json<{ ok: boolean; title: string; mode: string; problems: Problem[]; files: string[] }>('POST', '/check', { html, data: dataFiles(html, base), sources: Boolean(flags.sources) })
     for (const ref of result.files) {
-      if ([ref, safeDecode(ref)].some((r) => existsSync(resolve(base, r.replace(/[?#].*$/, ''))))) continue
+      if (localFile(ref, base)) continue
       result.problems.push({ level: 'error', message: `找不到文件：${ref}`, hint: '相对路径以 HTML 文件所在的目录为准', lines: linesOf(html, ref) })
       result.ok = false
     }

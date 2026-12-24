@@ -3,7 +3,7 @@
 (() => {
   const LINE = '[data-line]'
   /** 不属于正文的文字 */
-  const SKIP = 'script, style, template, noscript, .article-meta, .code figcaption, .hd-fold, .katex-mathml, .todos input'
+  const SKIP = 'script, style, template, noscript, .article-meta, .code figcaption, .hd-fold, .katex-mathml, .todos input, a[href^="#source-"]'
   const BLOCK = '.image, .diagram, .table-scroll, .file, .embed, img, svg, canvas, video, iframe, table, pre.mermaid'
   const BLANK = /[\s\u200b-\u200d\ufeff]+/g
   const squash = (text) => text.replace(BLANK, '')

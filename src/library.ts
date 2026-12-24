@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Auth, Viewer } from './auth.ts'
@@ -83,29 +83,45 @@ export class Library {
     store.failInterrupted()
   }
 
-  inspect(html: string): Inspection {
+  /** 引用的数据文件从这篇文档的素材里读；命令行提交前检查时，随请求一起送来 */
+  inspect(html: string, from: { docId?: string; data?: Record<string, string>; sources?: boolean } = {}): Inspection {
     if (Buffer.byteLength(html) > MAX_HTML_BYTES) throw new ApiError(400, 'INVALID_ARGUMENT', '内容超过 5 MB', '图片和附件放在单独的文件里引用')
     const source = readSource(html)
     const { mode, style } = source
     if (mode === 'free') return { mode, style, ...inspectFree(source), toc: [], text: freeText(source) }
-    const cloud = parseCloudDoc(source, this.config.timeZone)
-    const files = [...new Set([cloud.cover, ...[...cloud.blocks.values()].map((b) => b.local.src ?? '')].filter(isLocalRef))]
+    const cloud = parseCloudDoc(source, this.config.timeZone, { data: this.dataReader(from.docId, from.data), sources: from.sources })
+    const files = [...new Set([cloud.cover, ...[...cloud.blocks.values()].flatMap((b) => [b.local.src ?? '', b.local.data ?? ''])].filter(isLocalRef))]
     return {
       mode, style: cloud.palette, title: cloud.title, problems: cloud.problems, files, cloud,
       toc: tocOf(cloud.blocks, cloud.roots), text: documentText(cloud.blocks, cloud.roots),
     }
   }
 
+  private dataReader(docId: string | undefined, given: Record<string, string> = {}) {
+    let assets: Map<string, string> | undefined
+    return (ref: string): string | undefined => {
+      if (Object.hasOwn(given, ref)) return given[ref]
+      if (!docId) return undefined
+      assets ??= new Map(this.store.assets(docId).map((a) => [a.ref, a.file]))
+      const file = assets.get(ref)
+      try {
+        return file && readFileSync(join(this.assetDir(docId), file), 'utf8')
+      } catch {
+        return undefined
+      }
+    }
+  }
+
   // ───────────────────────── 保存 ─────────────────────────
 
   /** 有问题的内容也会保存，由调用方决定怎么提示；转成飞书文档前必须改好 */
-  async save(viewer: Viewer, html: string, target: { id?: string; key?: string } = {}): Promise<{ doc: Doc; inspection: Inspection }> {
-    const inspection = this.inspect(html)
+  async save(viewer: Viewer, html: string, target: { id?: string; key?: string; data?: Record<string, string> } = {}): Promise<{ doc: Doc; inspection: Inspection }> {
+    const existing = target.id ? this.store.doc(viewer.owner, target.id) : this.store.docByKey(viewer.owner, target.key ?? '')
+    if (target.id && !existing) throw new ApiError(404, 'NOT_FOUND', `没有找到文档「${target.id}」`)
+    const inspection = this.inspect(html, { docId: existing?.id, data: target.data })
     const { mode, style, title, text } = inspection
     const now = Date.now()
     const content = { html, mode, style, title, excerpt: text.replace(/\s+/g, ' ').trim().slice(0, 140), word_count: countWords(text) }
-    const existing = target.id ? this.store.doc(viewer.owner, target.id) : this.store.docByKey(viewer.owner, target.key ?? '')
-    if (target.id && !existing) throw new ApiError(404, 'NOT_FOUND', `没有找到文档「${target.id}」`)
     if (existing) {
       // 换了写作方式的内容会整篇替换，先留下原来的那一版
       if (existing.mode !== mode) this.store.saveVersion(existing.id, { html: existing.html, updated_at: existing.updated_at, matches: 0 })
@@ -144,7 +160,7 @@ export class Library {
 
   private otherFiles(id: string): string[] {
     const other = this.store.version(id)
-    return other ? this.inspect(other.html).files : []
+    return other ? this.inspect(other.html, { docId: id }).files : []
   }
 
   /** 在飞书文档和自由排版之间切换，只按规则转换。切换之前的版本会留着，没有改过就能原样切回去 */
@@ -161,7 +177,7 @@ export class Library {
     const look = to === 'free' ? options.style : options.palette
     const keep = (html: string) => (look ? setMeta(html, to === 'free' ? 'style' : 'palette', look) : html)
     const swap = (html: string, updated_at: number, lost: string[]) => {
-      const { mode, style, title, text } = this.inspect(html)
+      const { mode, style, title, text } = this.inspect(html, { docId: doc.id })
       this.review.follow(doc, html)
       this.store.updateDoc(doc.id, { html, mode, style, title, excerpt: text.replace(/\s+/g, ' ').trim().slice(0, 140), word_count: countWords(text), updated_at })
       this.store.saveVersion(doc.id, { html: doc.html, updated_at: doc.updated_at, matches: updated_at })
@@ -178,7 +194,7 @@ export class Library {
       const { html, lost } = toFeishu(source, options.palette || (before && other!.palette) || settings.palette)
       return swap(html, now, lost)
     }
-    const { html, lost } = toFree(parseCloudDoc(source, this.config.timeZone), options.style || (before && other!.style) || settings.style || STYLES[0]!.name, this.config.timeZone)
+    const { html, lost } = toFree(parseCloudDoc(source, this.config.timeZone, { data: this.dataReader(doc.id) }), options.style || (before && other!.style) || settings.style || STYLES[0]!.name, this.config.timeZone)
     const large = this.store.assets(doc.id).filter((a) => a.size > MAX_IMAGE_BYTES)
     return swap(html, now, large.length ? [...lost, `超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB 的附件`] : lost)
   }
@@ -199,7 +215,7 @@ export class Library {
 
   /** 只有图会把配色带进飞书文档；没有图时换配色不算内容修改，不提示重新同步 */
   async setPalette(viewer: Viewer, doc: Doc, palette: string): Promise<Doc> {
-    const { cloud } = this.inspect(doc.html)
+    const { cloud } = this.inspect(doc.html, { docId: doc.id })
     if (!cloud) throw new ApiError(409, 'FREE_MODE', '自由排版的网页用风格，不用配色')
     const synced = doc.cloud_source_at === doc.updated_at && ![...cloud.blocks.values()].some((b) => b.local.diagram || b.local.svg)
     const saved = await this.setLook(viewer, doc, 'palette', palette)
@@ -214,7 +230,7 @@ export class Library {
   }
 
   setDraft(doc: Doc, html: string): Inspection {
-    const inspection = this.inspect(html)
+    const inspection = this.inspect(html, { docId: doc.id })
     if (this.drafts.size > 50) this.drafts.delete(this.drafts.keys().next().value!)
     this.drafts.set(doc.id, html)
     return inspection
@@ -241,7 +257,10 @@ export class Library {
     await mkdir(this.assetDir(doc.id), { recursive: true })
     if (!existsSync(path)) await writeFile(path, data)
     const asset = { ref, file, size: data.byteLength, ...(await imageSize(path)) }
+    const before = this.store.assets(doc.id).find((a) => a.ref === ref)
     this.store.saveAsset(doc.id, asset)
+    // 换了图片或数据，源码没有变，但内容变了：网页要刷新，飞书文档也要重新同步
+    if (before && before.file !== file) this.store.updateDoc(doc.id, { updated_at: Math.max(Date.now(), this.store.doc(doc.owner, doc.id)!.updated_at + 1) })
     return asset
   }
 
@@ -267,7 +286,7 @@ export class Library {
 
   /** 飞书文档模式的正文。inline 时素材直接写进网页，可以离线打开 */
   async article(doc: Doc, opts: { inline?: boolean; draft?: boolean; lines?: boolean } = {}): Promise<Rendered & { inspection: Inspection }> {
-    const inspection = this.inspect(this.htmlOf(doc, Boolean(opts.draft)))
+    const inspection = this.inspect(this.htmlOf(doc, Boolean(opts.draft)), { docId: doc.id })
     const data = opts.inline ? await this.dataUrls(doc.id) : undefined
     const assets = new Map(this.store.assets(doc.id).map((a) => [a.ref, a]))
     const asset = (ref: string): AssetInfo | undefined => {
@@ -288,7 +307,7 @@ export class Library {
 
   async publish(viewer: Viewer, doc: Doc, options: PublishOptions): Promise<{ doc: Doc; plan?: Summary }> {
     if (doc.cloud_state === 'publishing') return { doc }
-    const { cloud, problems, files } = this.inspect(doc.html)
+    const { cloud, problems, files } = this.inspect(doc.html, { docId: doc.id })
     if (!cloud) throw new ApiError(409, 'FREE_MODE', '自由排版的网页要先切换成飞书文档，才能转换', `运行 aipage switch ${doc.id} feishu，或在网页上切换`)
     const errors = problems.filter((p) => p.level === 'error')
     if (errors.length) {

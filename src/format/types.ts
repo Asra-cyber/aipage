@@ -89,6 +89,10 @@ export interface Local {
   /** 作者给标题写的 id，供文内链接使用 */
   anchor?: string
   svg?: string
+  /** 图画了什么，供读屏软件使用 */
+  alt?: string
+  /** 图表和表格引用的数据文件 */
+  data?: string
   width?: number
   diagram?: Diagram
   sheet?: SheetData

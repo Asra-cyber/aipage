@@ -40,7 +40,7 @@ const BLOCKS = new Set([
   'thead', 'tr', 'ul', 'caption',
 ])
 const MEDIA: Record<string, string> = {
-  img: '图片', image: '图片', picture: '图片', svg: '图', canvas: '图', whiteboard: '图', video: '视频', audio: '音频', iframe: '内嵌网页', file: '附件', source: '附件', object: '附件', embed: '附件', 'chat-card': '群名片', chat_card: '群名片',
+  img: '图片', image: '图片', picture: '图片', svg: '图', canvas: '图', whiteboard: '图', video: '视频', audio: '音频', iframe: '内嵌网页', file: '附件', source: '附件', object: '附件', embed: '附件', 'chat-card': '群名片', chat_card: '群名片', chart: '图',
 }
 const SKIP = new Set(['script', 'style', 'template', 'noscript', 'head', 'col', 'colgroup'])
 
@@ -51,7 +51,7 @@ export function passagesOf(source: Source): Passages {
   const list: Passage[] = []
   const blocks: Passages['blocks'] = []
   const known = new Map<Element, boolean>()
-  const isMedia = (el: Element) => el.tagName in MEDIA || (el.tagName === 'pre' && /\bmermaid\b/.test(attr(el, 'class') ?? ''))
+  const isMedia = (el: Element) => el.tagName in MEDIA || (el.tagName === 'table' && attr(el, 'data') !== undefined) || (el.tagName === 'pre' && /\bmermaid\b/.test(attr(el, 'class') ?? ''))
   const hasBlocks = (el: Element): boolean => {
     let value = known.get(el)
     if (value === undefined) {
@@ -70,9 +70,9 @@ export function passagesOf(source: Source): Passages {
 
   const media = (el: Element) => {
     const inner = el.tagName === 'img' || el.tagName === 'iframe' || el.tagName === 'video' || el.tagName === 'audio' ? '' : textContent(el).trim()
-    const ref = attr(el, 'src') ?? attr(el, 'path') ?? attr(el, 'href') ?? ''
+    const ref = attr(el, 'data') ?? attr(el, 'src') ?? attr(el, 'path') ?? attr(el, 'href') ?? ''
     const name = attr(el, 'alt') || attr(el, 'aria-label') || attr(el, 'title') || (/^data:/.test(ref) ? '' : fileNameOf(ref))
-    const kind = MEDIA[el.tagName] ?? '图'
+    const kind = el.tagName === 'table' ? '表格' : (MEDIA[el.tagName] ?? '图')
     const label = name ? `${kind}：${name.trim().slice(0, 60)}` : kind
     add('media', inner, label, el, el)
     blocks.push({ line: lineOf(el), first: list.length - 1, last: list.length - 1, label })

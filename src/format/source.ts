@@ -22,7 +22,7 @@ export function* descendants(root: Tree.ParentNode): Generator<Element> {
 }
 
 /** HTML 解析器不认自定义标签的自闭合写法，会把后面的内容都当成它的子节点 */
-const SELF_CLOSING = /<(file|iframe|video|audio|chat-card|chat_card|cite|whiteboard|latex|callout|grid|column|checkbox|span|p|time|bookmark|button|sheet|bitable|task|okr|poll|mindnote|sub-page-list|html5-block|synced_reference)(?![\w-])((?:"[^"]*"|'[^']*'|[^'"<>])*?)\/>/gi
+const SELF_CLOSING = /<(chart|file|iframe|video|audio|chat-card|chat_card|cite|whiteboard|latex|callout|grid|column|checkbox|span|p|time|bookmark|button|sheet|bitable|task|okr|poll|mindnote|sub-page-list|html5-block|synced_reference)(?![\w-])((?:"[^"]*"|'[^']*'|[^'"<>])*?)\/>/gi
 
 export type Mode = 'feishu' | 'free'
 

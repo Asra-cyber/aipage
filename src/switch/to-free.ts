@@ -132,11 +132,12 @@ class Writer {
     }
     const tag = type === Type.Ordered ? 'ol' : 'ul'
     const start = type === Type.Ordered && numbers[0] !== 1 ? ` start="${numbers[0]}"` : ''
-    return `<${tag}${start}>${blocks.map((b, i) => `<li${i && type === Type.Ordered && numbers[i] !== numbers[i - 1]! + 1 ? ` value="${numbers[i]}"` : ''}>${this.inline(b.text)}${nest(b)}</li>`).join('')}</${tag}>`
+    return `<${tag}${start}>${blocks.map((b, i) => `<li${i && type === Type.Ordered && numbers[i] !== numbers[i - 1]! + 1 ? ` value="${numbers[i]}"` : ''}${b.local.anchor ? ` id="${esc(b.local.anchor)}"` : ''}>${this.inline(b.text)}${nest(b)}</li>`).join('')}</${tag}>`
   }
 
   private block(b: Block): string {
     const inside = () => this.list(this.blocksOf(b.children))
+    if (b.local.data) this.lost.add('图表、表格和数据文件的关联（保留现在的内容）')
     if (isHeading(b.block_type)) {
       const level = Math.min(6, b.block_type - this.top + 2)
       const head = `<h${level}${b.local.anchor ? ` id="${esc(b.local.anchor)}"` : ''}>${this.inline(b.text)}</h${level}>`

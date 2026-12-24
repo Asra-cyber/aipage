@@ -83,13 +83,17 @@ export function privateApi(config: Config, store: Store, library: Library) {
     if (typeof html !== 'string' || !html.trim()) throw new ApiError(400, 'INVALID_ARGUMENT', '缺少 HTML 内容')
     return { html, rest }
   }
+  /** 引用的数据文件的内容，随源码一起送来检查 */
+  const dataFrom = (value: unknown): Record<string, string> =>
+    value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter((e): e is [string, string] => typeof e[1] === 'string')) : {}
   /** 网页上用 Markdown 编辑时，edit 是改过的标题和正文，html 是改之前的原文 */
   const edited = async (body: Promise<unknown>) => {
     const { html, rest } = await htmlFrom(body)
     const { title, markdown, parts } = (rest.edit ?? {}) as Partial<MarkdownDoc>
-    if (typeof markdown !== 'string') return { html, lines: undefined }
+    const data = dataFrom(rest.data)
+    if (typeof markdown !== 'string') return { html, lines: undefined, data }
     if (typeof title !== 'string' || !Array.isArray(parts) || !parts.every((p) => typeof p === 'string')) throw new ApiError(400, 'INVALID_ARGUMENT', 'edit 需要 title、markdown 和 parts')
-    return fromMarkdown(html, { title, markdown, parts })
+    return { ...fromMarkdown(html, { title, markdown, parts }), data }
   }
   /** 问题的行号换算成 Markdown 的行号；标题等不在正文里的问题没有行号 */
   const located = (problems: Problem[], lines: number[] | undefined) =>
@@ -143,8 +147,8 @@ export function privateApi(config: Config, store: Store, library: Library) {
   })
 
   api.post('/check', async (c) => {
-    const { html } = await htmlFrom(c.req.json())
-    const { title, mode, style, problems, files } = library.inspect(html)
+    const { html, rest } = await htmlFrom(c.req.json())
+    const { title, mode, style, problems, files } = library.inspect(html, { data: dataFrom(rest.data), sources: rest.sources === true })
     return c.json({ title, mode, ...(mode === 'free' ? { style } : { palette: style }), ...verdict(problems), files })
   })
 
@@ -169,19 +173,19 @@ export function privateApi(config: Config, store: Store, library: Library) {
   /** key 标识来源文件，相同时更新原来的文档 */
   api.post('/documents', async (c) => {
     const { html, rest } = await htmlFrom(c.req.json())
-    const { doc, inspection } = await library.save(c.get('viewer'), html, { key: typeof rest.key === 'string' ? rest.key : '' })
+    const { doc, inspection } = await library.save(c.get('viewer'), html, { key: typeof rest.key === 'string' ? rest.key : '', data: dataFrom(rest.data) })
     return c.json(saved(doc, inspection))
   })
 
   api.get('/documents/:id', (c) => {
     const doc = find(c.get('viewer'), c.req.param('id'))
-    const { toc, ...inspection } = library.inspect(doc.html)
+    const { toc, ...inspection } = library.inspect(doc.html, { docId: doc.id })
     return c.json({ ...saved(doc, { ...inspection, toc }), toc })
   })
 
   api.put('/documents/:id', async (c) => {
-    const { html, lines } = await edited(c.req.json())
-    const { doc, inspection } = await library.save(c.get('viewer'), html, { id: c.req.param('id') })
+    const { html, lines, data } = await edited(c.req.json())
+    const { doc, inspection } = await library.save(c.get('viewer'), html, { id: c.req.param('id'), data })
     return c.json({ ...saved(doc, inspection), ...(lines ? { html } : {}) })
   })
 
