@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -8,7 +9,7 @@ import { DEFAULT_URL } from './cli/client.ts'
 import { canonicalUrl, canSetupInBrowser, type Config, isConfigured, isTrustedHost, saveCredentials } from './config.ts'
 import type { Doc, Store } from './db.ts'
 import { ApiError } from './errors.ts'
-import { CLI_PACKAGE, linkedHead, PUBLIC_DIR, standalonePage, VENDOR } from './export.ts'
+import { CLI_PACKAGE, IMPORT_MAP, LIBRARIES, linkedHead, PUBLIC_DIR, standalonePage, VENDOR } from './export.ts'
 import { AuthExpiredError, RateLimiter } from './feishu/http.ts'
 import { EMBED_HOSTS } from './format/embeds.ts'
 import { PALETTES } from './format/palettes.ts'
@@ -23,7 +24,6 @@ import { Library } from './library.ts'
 import { MAX_FILE_BYTES } from './media.ts'
 import { VERSION } from './version.ts'
 import { detailPage } from './views/detail.ts'
-import { editPage } from './views/edit.ts'
 import { homePage } from './views/home.ts'
 import type { Theme } from './views/layout.ts'
 import { devicePage, loginPage, setupPage, waitingPage } from './views/login.ts'
@@ -31,7 +31,7 @@ import { aiPage, templatesPage } from './views/pages.ts'
 
 const CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  `script-src 'self' 'sha256-${createHash('sha256').update(IMPORT_MAP).digest('base64')}'`, // 编辑器的模块地址表只能写在页面里
   "style-src 'self' 'unsafe-inline'", // 列宽、图片宽度与公式排版使用行内样式
   "img-src 'self' data: https: http:", // 文档里可以引用网络图片
   `frame-src 'self' ${EMBED_HOSTS.map((h) => `https://${h}`).join(' ')}`,
@@ -44,8 +44,9 @@ const CSP = [
 /** 自由排版的网页可能带脚本。放进沙盒后它没有本站身份，读不到 Cookie，也不能调用本站接口 */
 const FREE_CSP = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads; frame-ancestors 'self'"
 
-/** 外部链接在新窗口打开；编辑时记住滚动位置。只在预览时加入，不会出现在导出的文件里 */
-const FREE_PREVIEW = `<script>(()=>{addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(a&&/^https?:/.test(a.getAttribute('href')))a.target='_blank'},true);if(parent===window)return;addEventListener('message',e=>{if(e.source===parent&&e.data&&typeof e.data.scrollTo==='number')scrollTo(0,e.data.scrollTo)});addEventListener('scroll',()=>parent.postMessage({scrolled:scrollY},'*'),{passive:true})})()</script>`
+/** 外部链接在新窗口打开；切换编辑模式时记住滚动位置。只在预览时加入，不会出现在导出的文件里 */
+const FREE_PREVIEW = `<script>(()=>{addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(a&&/^https?:/.test(a.getAttribute('href')))a.target='_blank'},true);if(parent===window)return;addEventListener('message',e=>{if(e.source===parent&&e.data&&typeof e.data.scrollTo==='number')scrollTo({top:e.data.scrollTo,behavior:'instant'})});addEventListener('scroll',()=>parent.postMessage({scrolled:scrollY},'*'),{passive:true})})()</script>`
+const FREE_EDIT = '<script src="/static/free-edit.js"></script>'
 
 /** 缩略图不运行脚本，流程图的位置留空 */
 const THUMB_CSS = '<style>pre.mermaid{height:260px;color:transparent!important}</style>'
@@ -131,6 +132,10 @@ export function createApp(config: Config, store: Store): Hono<Env> {
   app.get('/static/katex/fonts/:file{[\\w-]+\\.\\w+}', (c) =>
     fileResponse(join(VENDOR.katexFonts, c.req.param('file')), c.req.raw, immutable),
   )
+  app.get('/static/lib/:file{[\\w-]+\\.js}', (c) => {
+    const path = LIBRARIES.get(c.req.param('file').replace(/\.js$/, ''))
+    return path ? fileResponse(path, c.req.raw, { ...immutable, 'content-type': 'text/javascript; charset=utf-8' }) : c.notFound()
+  })
   app.get('/static/mermaid.min.js', (c) => fileResponse(VENDOR.mermaid, c.req.raw, immutable))
   app.get('/static/:file{[\\w-]+\\.\\w+}', (c) => fileResponse(join(PUBLIC_DIR, c.req.param('file')), c.req.raw))
 
@@ -291,19 +296,14 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     )
   })
 
-  app.get('/d/:id/edit', (c) => {
-    const doc = docOf(c)
-    return doc ? c.html(editPage({ doc, theme: themeOf(c), view: getCookie(c, 'editor') === 'html' ? 'html' : 'md' })) : c.redirect('/')
-  })
-
-  /** 单独的网页，用于全屏查看和编辑时的预览 */
+  /** 单独的网页，用于全屏查看、缩略图，以及自由排版的显示和编辑 */
   app.get('/d/:id/raw', async (c) => {
     const doc = docOf(c)
     if (!doc) return c.notFound()
-    const draft = c.req.query('draft') !== undefined
     const thumb = c.req.query('thumb') !== undefined
-    if (library.modeOf(doc, draft) === 'free') return freeHtml(c, await library.freePage(doc, { draft, extraHead: thumb ? THUMB_CSS : FREE_PREVIEW, mermaid: thumb ? '' : `<script src="/static/mermaid.min.js"></script><script>${MERMAID_START}</script>` }))
-    const article = await library.article(doc, { draft })
+    const edit = c.req.query('edit') !== undefined
+    if (doc.mode === 'free') return freeHtml(c, await library.freePage(doc, { edit, extraHead: thumb ? THUMB_CSS : (edit ? FREE_EDIT : '') + FREE_PREVIEW, mermaid: thumb ? '' : `<script src="/static/mermaid.min.js"></script><script>${MERMAID_START}</script>` }))
+    const article = await library.article(doc)
     return c.html(standalonePage(article.inspection.title, article, article.inspection.toc, linkedHead(article.features, article.inspection.style, thumb), themeOf(c)))
   })
 

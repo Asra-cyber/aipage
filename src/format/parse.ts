@@ -87,6 +87,43 @@ export function parseCloudDoc(source: Source, timeZone: string): CloudDoc {
   return { title: (title || UNTITLED).slice(0, 800), cover: source.cover, palette: paletteOf(source.palette).name, roots, blocks: parser.blocks, problems: parser.problems }
 }
 
+/** 正文里的一段：顶层的一个元素，或者连续的几个行内内容 */
+export interface Section {
+  /** 在源码里的位置 */
+  from: number
+  to: number
+  roots: string[]
+}
+
+/** 把正文按顶层元素分段。在网页上编辑后保存时，没有改过的段落按原来的源码写回去 */
+export function parseSections(source: Source, timeZone: string): { blocks: Map<string, Block>; sections: Section[] } {
+  const parser = new Parser(source, timeZone)
+  const sections: Section[] = []
+  const add = (nodes: Node[]) => {
+    const [first, last] = [nodes[0]?.sourceCodeLocation, nodes.at(-1)?.sourceCodeLocation]
+    const roots = first && last ? parser.flow(nodes) : []
+    if (roots.length) sections.push({ from: first!.startOffset, to: last!.endOffset, roots })
+  }
+  const visit = (nodes: Node[]) => {
+    let run: Node[] = []
+    for (const node of nodes) {
+      if (node.nodeName === '#comment') continue
+      if (isInline(node)) {
+        run.push(node)
+        continue
+      }
+      add(run)
+      run = []
+      const el = node as Element
+      if (CONTAINERS.has(el.tagName) && el.tagName !== 'figure' && !el.attrs.length) visit(el.childNodes)
+      else add([el])
+    }
+    add(run)
+  }
+  visit(source.body.childNodes)
+  return { blocks: parser.blocks, sections }
+}
+
 class Parser {
   readonly blocks = new Map<string, Block>()
   readonly problems: Problem[] = []

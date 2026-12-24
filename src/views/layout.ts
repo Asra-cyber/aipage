@@ -16,7 +16,6 @@ const ICONS = {
   download: '<path d="M10 3v9m-3.500-3.500L10 12l3.500-3.500M4 16h12"/>',
   external: '<path d="M8 5H5v10h10v-3M11 4h5v5M16 4l-7 7"/>',
   trash: '<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.600L14 6"/>',
-  back: '<path d="M12 4 6 10l6 6"/>',
 } as const
 
 export const icon = (name: keyof typeof ICONS) =>
@@ -93,6 +92,15 @@ export const styleMenu = (current: string): Raw => {
 /** 在两种写作方式之间切换。窄屏只显示前两个字 */
 export const modeSwitch = (current: string): Raw => html`
 <div class="editor-view mode-switch" id="mode-switch" role="radiogroup" aria-label="写作方式">${[['feishu', '飞书', '文档'], ['free', '自由', '排版']].map(([value, short, rest]) => html`<label><input type="radio" name="doc-mode" value="${value!}" aria-label="${short! + rest!}" autocomplete="off" ${value === current && 'checked'}><span>${short!}<i>${rest!}</i></span></label>`)}</div>`
+
+/** 在阅读和编辑之间切换，由 app.js 处理 */
+export const viewSwitch = html`
+<div class="editor-view" id="view-switch" role="radiogroup" aria-label="阅读或编辑">${[['read', '阅读'], ['edit', '编辑']].map(([value, label]) => html`<label><input type="radio" name="view" value="${value!}" autocomplete="off" ${value === 'read' && 'checked'}><span>${label!}</span></label>`)}</div>`
+
+export const downloadMenu = (id: string): Raw => html`
+<details class="palette-menu"><summary class="bar-button" title="下载">${icon('download')}<span>下载</span></summary>
+  <div class="palette-list download-list">${[['html', 'HTML', '一个文件，可以离线打开'], ['md', 'Markdown', '有图片或附件时，一起打包成 zip']].map(([format, label, look]) => html`<a href="/api/v1/documents/${id}/export?format=${format!}" download><b>${label!}</b><small>${look!}</small></a>`)}</div>
+</details>`
 
 /** 按固定宽度渲染真实页面，再缩小到容器里 */
 export const sheet = (opts: { src?: string; title: string; width: number; free?: boolean; attrs?: string }): Raw => html`
