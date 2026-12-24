@@ -71,7 +71,7 @@ export function assembleFree(source: Source, resolve: (ref: string) => string | 
     return next === ref ? whole : `url("${next}")`
   })
   for (const el of descendants(source.root)) {
-    if (lines && lineOf(el)) el.attrs.push({ name: 'data-line', value: String(lineOf(el)) })
+    if (lines && lineOf(el)) el.attrs.push({ name: 'data-source-line', value: String(lineOf(el)) })
     for (const a of el.attrs) {
       if (a.name === 'style') a.value = swapCss(a.value)
       else if (fileAttrs(el).includes(a.name)) a.value = swap(a.value.trim())

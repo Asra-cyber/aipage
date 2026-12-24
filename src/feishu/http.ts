@@ -9,6 +9,10 @@ export class FeishuError extends Error {
     this.code = code
     this.status = status
   }
+  /** 应用或这次登录没有需要的权限 */
+  get scopeMissing() {
+    return SCOPE_MISSING.has(this.code)
+  }
 }
 
 /** 登录态失效，需要用户重新授权 */

@@ -98,6 +98,7 @@ export function mockFeishu(options: MockOptions = {}) {
   const sheets = new Map<string, { rows: number; cols: number; values: any[][]; merges: string[]; styles: any[]; frozen: number }>()
   const bases = new Map<string, { fields: any[]; records: any[] }>()
   const replies = new Map<string, unknown>()
+  const remarks: { doc: string; comment_id: string; quote: string; is_whole?: boolean; is_solved?: boolean; replies: string[] }[] = []
   let serial = 0
   const newId = (prefix: string) => `${prefix}${String(++serial).padStart(20, '0')}`
 
@@ -434,6 +435,12 @@ export function mockFeishu(options: MockOptions = {}) {
     return ok({})
   })
 
+  app.get('/open-apis/drive/v1/files/:doc/comments', (c) => {
+    if (!scopes.includes('docs:document.comment:read')) return fail(400, 99991679, 'no permission')
+    const whole = c.req.query('is_whole') === 'true'
+    const items = remarks.filter((r) => r.doc === c.req.param('doc') && Boolean(r.is_whole) === whole && !r.is_solved).map(({ doc: _, replies, ...r }) => ({ ...r, reply_list: { replies: replies.map((text) => ({ user_id: ME, create_time: 1_700_000_000, content: { elements: [{ type: 'text_run', text_run: { text } }] } })) } }))
+    return ok({ items, has_more: false })
+  })
   app.post('/open-apis/drive/v1/metas/batch_query', async (c) => {
     const { request_docs } = await c.req.json<{ request_docs: { doc_token: string }[] }>()
     return ok({ metas: request_docs.map((d) => ({ doc_token: d.doc_token, url: `https://example.feishu.cn/docx/${d.doc_token}` })) })
@@ -547,7 +554,7 @@ export function mockFeishu(options: MockOptions = {}) {
   })
 
   return {
-    app, registrations, calls, throttleOnce, broken, docs, media, boards, sheets, bases,
+    app, registrations, remarks, calls, throttleOnce, broken, docs, media, boards, sheets, bases,
     /** 按阅读顺序列出文档里的块 */
     outline(id: string): MockBlock[] {
       const doc = docs.get(id)!
@@ -558,12 +565,13 @@ export function mockFeishu(options: MockOptions = {}) {
       return walk(id).slice(1)
     },
     /** 模拟有人在飞书里评论某段文字 */
-    comment(doc: string, block: string, words: string): string {
+    comment(doc: string, block: string, words: string, text = '意见'): string {
       const target = docs.get(doc)!.blocks.get(block)!
       const body = target[KEYS[target.block_type]!]
       const from = body.elements.map((e: any) => e.text_run?.content ?? '□').join('').indexOf(words)
       const to = from + words.length
       const id = newId('comment')
+      remarks.push({ doc, comment_id: id, quote: words, replies: [text] })
       let at = 0
       body.elements = body.elements.flatMap((e: any) => {
         const text: string = e.text_run?.content ?? '□'
@@ -578,6 +586,12 @@ export function mockFeishu(options: MockOptions = {}) {
       })
       docs.get(doc)!.revision++
       return id
+    },
+    /** 对图片这类没有文字的块评论 */
+    commentOn(doc: string, block: string, text = '意见') {
+      const id = newId('comment')
+      remarks.push({ doc, comment_id: id, quote: '[图片]', replies: [text] })
+      ;(docs.get(doc)!.blocks.get(block)!.comment_ids ??= []).push(id)
     },
     /** 每条评论现在标在哪些文字上 */
     comments(doc: string): Record<string, string> {

@@ -51,13 +51,15 @@ export interface Version {
   matches: number
 }
 
-/** draft：还没交给 AI；open：等 AI 处理；done：AI 已回复，等用户确认；closed：用户已关闭 */
-export type CommentState = 'draft' | 'open' | 'done' | 'closed'
+/** draft：还没交给 AI；open：等 AI 处理；done：AI 已回复，等用户确认；closed：用户已关闭；ignored：从飞书取回后用户不要的 */
+export type CommentState = 'draft' | 'open' | 'done' | 'closed' | 'ignored'
 
 export interface Note {
   author: 'user' | 'ai'
   text: string
   at: number
+  /** 来自飞书文档里的评论 */
+  from?: 'feishu'
 }
 
 export interface Comment {
@@ -75,6 +77,8 @@ export interface Comment {
   /** 交给 AI 那一刻的内容，用来显示改了什么 */
   before: { text: string; source: string } | null
   notes: Note[]
+  /** 从飞书取回的：那条评论的 ID，以及已经取回几条回复 */
+  origin: { id: string; replies: number } | null
   created_at: number
   updated_at: number
 }
@@ -166,6 +170,7 @@ CREATE TABLE IF NOT EXISTS comments (
   state TEXT NOT NULL,
   before TEXT NOT NULL,
   notes TEXT NOT NULL,
+  origin TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 ) STRICT;
@@ -314,10 +319,10 @@ export class Store {
   saveComment(c: Comment) {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO comments (id, doc_id, kind, quote, label, first, last, state, before, notes, created_at, updated_at)
-         VALUES (:id, :doc_id, :kind, :quote, :label, :first, :last, :state, :before, :notes, :created_at, :updated_at)`,
+        `INSERT OR REPLACE INTO comments (id, doc_id, kind, quote, label, first, last, state, before, notes, origin, created_at, updated_at)
+         VALUES (:id, :doc_id, :kind, :quote, :label, :first, :last, :state, :before, :notes, :origin, :created_at, :updated_at)`,
       )
-      .run({ ...c, before: JSON.stringify(c.before), notes: JSON.stringify(c.notes) })
+      .run({ ...c, before: JSON.stringify(c.before), notes: JSON.stringify(c.notes), origin: JSON.stringify(c.origin) })
   }
 
   deleteComment(id: string) {
@@ -350,8 +355,8 @@ export class Store {
 }
 
 function parseComment(row: unknown): Comment {
-  const r = row as Omit<Comment, 'before' | 'notes'> & { before: string; notes: string }
-  return { ...r, before: JSON.parse(r.before), notes: JSON.parse(r.notes) }
+  const r = row as Omit<Comment, 'before' | 'notes' | 'origin'> & { before: string; notes: string; origin: string }
+  return { ...r, before: JSON.parse(r.before), notes: JSON.parse(r.notes), origin: JSON.parse(r.origin) }
 }
 
 function parse(row: unknown): Doc | undefined {

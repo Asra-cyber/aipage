@@ -88,6 +88,8 @@ export interface Local {
   src?: string
   /** 作者给标题写的 id，供文内链接使用 */
   anchor?: string
+  /** 标题要自动编号，或从指定的数字开始 */
+  seq?: string
   svg?: string
   /** 图画了什么，供读屏软件使用 */
   alt?: string

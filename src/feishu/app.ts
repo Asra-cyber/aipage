@@ -4,6 +4,8 @@ import type { Config } from '../config.ts'
 export interface Capability {
   name: string
   anyOf: string[][]
+  /** 没有开通也不影响登录和发布，用到时才提示 */
+  optional?: boolean
 }
 
 /**
@@ -31,26 +33,33 @@ export const CAPABILITIES: Capability[] = [
     ],
   },
   { name: '获取飞书文档链接', anyOf: [['drive:drive.metadata:readonly'], ['drive:drive']] },
+  { name: '读取飞书文档的评论', anyOf: [['docs:document.comment:read'], ['docs:doc:readonly'], ['docs:doc'], ['drive:drive:readonly'], ['drive:drive']], optional: true },
 ]
 
 /** 每项能力的首选权限，用于配置说明 */
 export const DEFAULT_SCOPES = CAPABILITIES.flatMap((c) => c.anyOf[0]!)
 
+/** 读不到应用开通了哪些权限时，只申请必需的 */
+const REQUIRED_SCOPES = CAPABILITIES.filter((c) => !c.optional).flatMap((c) => c.anyOf[0]!)
+
 /** 只申请应用已开通的权限：授权页的 scope 里只要有一个没开通，飞书就会拒绝整个登录（20027） */
-export function selectScopes(granted: Set<string>): { scopes: string[]; missing: Capability[] } {
+export function selectScopes(granted: Set<string>): { scopes: string[]; missing: Capability[]; without: Capability[] } {
   const scopes = new Set<string>()
   const missing: Capability[] = []
+  const without: Capability[] = []
   for (const capability of CAPABILITIES) {
     const match = capability.anyOf.find((group) => group.every((s) => granted.has(s)))
     if (match) for (const s of match) scopes.add(s)
-    else missing.push(capability)
+    else (capability.optional ? without : missing).push(capability)
   }
-  return { scopes: [...scopes], missing }
+  return { scopes: [...scopes], missing, without }
 }
 
 export interface AppStatus {
   scopes: string[]
   missing: Capability[]
+  /** 没有开通的可选能力 */
+  without: Capability[]
   /** 重定向 URL 是否已在开发者后台登记 */
   redirectReady: boolean
   /** 无法读取应用信息的原因 */
@@ -114,7 +123,7 @@ export class FeishuApp {
     const [permissions, redirectReady] = await Promise.all([
       this.grantedScopes().then(
         (granted) => ({ ...selectScopes(granted), problem: '', rejected: false }),
-        (err: Error) => ({ scopes: DEFAULT_SCOPES, missing: [], problem: err.message, rejected: err instanceof CredentialsError }),
+        (err: Error) => ({ scopes: REQUIRED_SCOPES, missing: [], without: [], problem: err.message, rejected: err instanceof CredentialsError }),
       ),
       this.redirectReady(redirectUri).catch(() => true),
     ])

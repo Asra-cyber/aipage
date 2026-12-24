@@ -21,6 +21,17 @@ export interface RemoteBlock {
   bitable?: { token?: string }
 }
 
+export interface RemoteComment {
+  comment_id: string
+  is_solved?: boolean
+  is_whole?: boolean
+  /** 圈中的原文 */
+  quote?: string
+  reply_list?: {
+    replies?: { user_id?: string; create_time?: number; content?: { elements?: { type: string; text_run?: { text?: string }; docs_link?: { url?: string } }[] } }[]
+  }
+}
+
 interface Page<T> {
   items?: T[]
   has_more?: boolean
@@ -125,6 +136,16 @@ export class FeishuApi {
     }
     const done = await this.http.json<{ file_token: string }>('POST', `${MEDIAS}/upload_finish`, {}, { upload_id: plan.upload_id, block_num: plan.block_num })
     return done.file_token
+  }
+
+  // ── 评论 ──
+
+  /** 还没有解决的评论，包括对全文的评论 */
+  async comments(doc: string): Promise<RemoteComment[]> {
+    const fetch = (is_whole: boolean) =>
+      this.all<RemoteComment>((page_token) => this.http.json('GET', `/open-apis/drive/v1/files/${seg(doc)}/comments`, { file_type: 'docx', is_solved: 'false', is_whole: String(is_whole), user_id_type: 'open_id', page_size: 100, page_token }))
+    const found = [...(await fetch(false)), ...(await fetch(true))]
+    return [...new Map(found.map((c) => [c.comment_id, c])).values()].filter((c) => !c.is_solved)
   }
 
   // ── 画板 ──

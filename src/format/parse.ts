@@ -9,7 +9,7 @@ import { attr, childElements, descendants, type Element, innerSource, isBlank, i
 import { PALETTES, paletteOf } from './palettes.ts'
 import { isPending, readSourceNote, unsourced } from './sources.ts'
 import { readBase, readGrid, readSheet } from './tables.ts'
-import { parseTime, plainText, walk } from './text.ts'
+import { isHeading, parseTime, plainText, walk } from './text.ts'
 import type { Block, BodyStyle, CloudDoc, Local, Problem, TextElement, TextStyle } from './types.ts'
 import { Type } from './types.ts'
 
@@ -90,6 +90,7 @@ export function parseCloudDoc(source: Source, timeZone: string, options: ParseOp
       parser.blocks.delete(first.block_id)
     }
   }
+  parser.numberHeadings(roots)
   roots.push(...parser.sourceList())
   if (options.sources || parser.usesSources) parser.checkSources()
   if (!title) parser.report('error', 1, '缺少标题', '在 <head> 里写 <title>文档标题</title>')
@@ -271,7 +272,8 @@ class Parser {
     if (hasBlocks(el)) this.report('error', line, '标题里只能放文字', '把图片等内容移到标题下面')
     const id = this.text(Number(el.tagName[1]) + 2, line, this.inline(kids(el)), { ...style, ...this.bodyStyle(el) })
     this.blocks.get(id)!.local.anchor = attr(el, 'id') || undefined
-    if (attr(el, 'seq')) this.report('warning', line, '标题的自动编号无法通过接口设置，已忽略', '需要编号时，直接写在标题文字里')
+    const seq = attr(el, 'seq')?.trim()
+    if (seq) this.blocks.get(id)!.local.seq = seq
     return id
   }
 
@@ -486,6 +488,26 @@ class Parser {
     this.usesSources = true
     const text = isPending(note) ? [{ text_run: { content: '来源：待确认', text_element_style: { text_color: 2 } } }] : [{ text_run: { content: '来源：', text_element_style: { text_color: 7 } } }, ...this.noteElements(note, 7)]
     return this.text(Type.Text, line, text, align ? { align } : {})
+  }
+
+  /** 标题编号 1、1.1、1.1.1。飞书没有开放设置编号的接口，所以写进标题文字，增删标题后重新算 */
+  numberHeadings(roots: string[]) {
+    const heads = [...walk(this.blocks, roots)].filter((b) => isHeading(b.block_type) && (this.source.numbered || b.local.seq))
+    const top = Math.min(...heads.map((b) => b.block_type))
+    const counts: number[] = []
+    for (const b of heads) {
+      const depth = b.block_type - top
+      counts.length = Math.min(counts.length, depth + 1)
+      while (counts.length < depth) counts.push(1)
+      counts[depth] = /^\d+$/.test(b.local.seq ?? '') ? Number(b.local.seq) : (counts[depth] ?? 0) + 1
+      if (/^\s*(?:\d{1,2}[.、]|\d{1,2}(?:\.\d{1,2})+\s|[一二三四五六七八九十]+、|第[一二三四五六七八九十\d]+[章节部])/.test(plainText(b.text))) {
+        this.report('warning', b.local.line, '标题会自动编号，文字里又写了一遍编号', '去掉标题文字里的编号')
+      }
+      const [first] = b.text!.elements
+      const label = `${counts.join('.')} `
+      if (first?.text_run && !first.text_run.text_element_style) first.text_run.content = label + first.text_run.content
+      else b.text!.elements.unshift({ text_run: { content: label } })
+    }
   }
 
   /** 正文里引用过的来源，列在文末 */

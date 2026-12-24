@@ -125,7 +125,7 @@ class Renderer {
       const group = GROUPS[b.block_type]
       if (group && blocks[i - 1]?.block_type !== b.block_type) out += group[0]
       const body = this.block(b, numbers[i]!)
-      out += this.options.lines ? body.replace(/^<[a-z][a-z0-9]*/, (tag) => `${tag} data-line="${b.local.line}"`) : body
+      out += this.options.lines ? body.replace(/^<[a-z][a-z0-9]*/, (tag) => `${tag} data-source-line="${b.local.line}"`) : body
       if (group && blocks[i + 1]?.block_type !== b.block_type) out += group[1]
     })
     return out

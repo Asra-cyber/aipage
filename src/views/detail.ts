@@ -66,9 +66,9 @@ ${article && raw('<script src="/static/article.js" defer></script><script src="/
       <nav class="pager" aria-label="切换文档">${pagerLink(docs[at - 1], '上一篇', 'prev')}${pagerLink(docs[at + 1], '下一篇', 'next')}</nav>
     </main>
     ${tocNav(article.inspection.toc, opts.tocClosed)}
-    ${reviewPanel}
+    ${reviewPanel(doc)}
   </div>`
-    : html`<div class="free-stage"><iframe class="free-frame" id="free-frame" src="/d/${doc.id}/raw?review" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>${reviewPanel}</div>`}
+    : html`<div class="free-stage"><iframe class="free-frame" id="free-frame" src="/d/${doc.id}/raw?review" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>${reviewPanel(doc)}</div>`}
 </div>
 <p class="toast" id="toast" role="status"></p>
 <button type="button" class="refresh" id="refresh" hidden>内容已更新，点这里刷新</button>
@@ -82,9 +82,10 @@ ${article && publishDialog(opts)}`,
 }
 
 /** 评论栏的内容由 review.js 填入 */
-const reviewPanel = html`
-<aside class="review" id="review" aria-label="评论">
+const reviewPanel = (doc: Doc) => html`
+<aside class="review" id="review" aria-label="评论" data-cloud="${doc.cloud_url ? '1' : ''}">
   <header><h2>评论</h2><button type="button" class="text-button" id="review-page">对全文提意见</button><button type="button" class="icon-button" id="review-close" aria-label="收起评论" title="收起评论">×</button></header>
+  <p class="review-notice" id="review-notice" hidden></p>
   <div class="review-list" id="review-list"></div>
   <footer id="review-foot"></footer>
 </aside>`

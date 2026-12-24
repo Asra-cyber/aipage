@@ -280,8 +280,8 @@ describe('圈着改', () => {
   it('行号只出现在阅读页，不进导出的文件', async () => {
     const id = await save(page('\n<p>内容</p>\n<ul><li>甲</li></ul>'))
     const [read, out, raw] = [await (await t.request(`/d/${id}/`)).text(), (await t.api('GET', `/documents/${id}/export`)).text, await (await t.request(`/d/${id}/raw`)).text()]
-    assert.match(read, /<h1 data-line="1">测试<\/h1>[\s\S]*<p data-line="2">内容<\/p><ul><li data-line="3">/)
-    assert.doesNotMatch(out + raw, /data-line=/)
+    assert.match(read, /<h1 data-source-line="1">测试<\/h1>[\s\S]*<p data-source-line="2">内容<\/p><ul><li data-source-line="3">/)
+    assert.doesNotMatch(out + raw, /data-source-line=/)
   })
 
   it('转成飞书文档时提醒还有没处理完的评论，但不阻止', async () => {
@@ -306,7 +306,7 @@ describe('圈着改', () => {
     await add(id, '机密的意见', pick('内容', 1))
     const r = await t.request(`/d/${id}/raw?review`)
     const html = await r.text()
-    assert.match(html, /<script src="\/static\/marker\.js" data-frame>[\s\S]*<p data-line="1">内容/)
+    assert.match(html, /<script src="\/static\/marker\.js" data-frame>[\s\S]*<p data-source-line="1">内容/)
     assert.doesNotMatch(html, /机密的意见/)
     assert.match(r.headers.get('content-security-policy')!, /^sandbox (?!.*allow-same-origin)/)
   })
@@ -322,3 +322,73 @@ describe('圈着改', () => {
     assert.ok(performance.now() - started < 3000, `用了 ${performance.now() - started} 毫秒`)
   })
 })
+
+describe('取回飞书里的评论', () => {
+  const start = async (options: object = {}) => {
+    const t = await setup(options)
+    await t.login()
+    const { id } = (await t.api('POST', '/documents', { html: page('<p>收入增长四成</p>\n<p>第二段讲收入增长的原因</p>\n<p>第三段</p>') })).json
+    const cloud = (await t.publish(id)).json.cloud.url.split('/').pop()
+    const block = (n: number) => t.mock.outline(cloud)[n]!.block_id
+    const list = async () => (await t.api('GET', `/documents/${id}/comments`)).json.comments
+    return { t, id, cloud, block, list, pull: () => t.api('POST', `/documents/${id}/comments/pull`) }
+  }
+
+  it('先放进草稿，位置对得上；用户交给 AI 之后 AI 才看得到', async () => {
+    const { t, id, cloud, block, list, pull } = await start()
+    try {
+      // 两段里都有“收入增长”，要对应到被评论的那一段
+      t.mock.comment(cloud, block(1), '收入增长', '原因写具体一点')
+      t.mock.remarks.push({ doc: cloud, comment_id: 'whole', quote: '', is_whole: true, replies: ['整体不错', '再短一点'] }, { doc: cloud, comment_id: 'old', quote: '第三段', is_solved: true, replies: ['已经解决'] })
+      assert.equal((await pull()).json.pulled, 2)
+      const [whole, part] = await list()
+      assert.deepEqual([whole.kind, whole.notes.map((n: any) => [n.text, n.from])], ['page', [['整体不错', 'feishu'], ['再短一点', 'feishu']]])
+      assert.deepEqual([part.quote, part.line, part.state, part.notes[0].text], ['收入增长', 2, 'draft', '原因写具体一点'])
+      assert.deepEqual((await t.cli(['comments', id])).json.comments, [])
+
+      // 不要的删掉，以后不会再取回；飞书里有新回复时再取一次
+      await t.api('DELETE', `/comments/${whole.id}`)
+      assert.equal((await pull()).json.pulled, 0)
+      await t.api('POST', `/documents/${id}/comments/submit`)
+      const tasks = (await t.cli(['comments', id])).json.comments
+      assert.deepEqual(tasks.map((x: any) => [x.quote, x.lines, x.notes[0].from]), [['收入增长', [2], 'feishu']])
+      await t.cli(['reply', part.id, '写了三条原因'])
+      t.mock.remarks[0]!.replies.push('还差一条')
+      assert.equal((await pull()).json.pulled, 1)
+      const [again] = await list()
+      assert.deepEqual([again.state, again.notes.map((n: any) => n.text)], ['draft', ['原因写具体一点', '写了三条原因', '还差一条']])
+    } finally {
+      t.close()
+    }
+  })
+
+  it('评论在图上时对应到那张图', async () => {
+    const t = await setup()
+    try {
+      await t.login()
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text>一</text></svg>'
+      const { id } = (await t.api('POST', '/documents', { html: page(`<p>字</p>\n${svg}\n<chart title="收入">a,b\n甲,1</chart>`) })).json
+      const cloud = (await t.publish(id)).json.cloud.url.split('/').pop()
+      t.mock.commentOn(cloud, t.mock.outline(cloud).filter((b) => b.block_type === 27)[1]!.block_id, '颜色太浅')
+      assert.equal((await t.api('POST', `/documents/${id}/comments/pull`)).json.pulled, 1)
+      const [c] = (await t.api('GET', `/documents/${id}/comments`)).json.comments
+      assert.deepEqual([c.kind, c.label, c.line], ['block', '图：收入', 3])
+    } finally {
+      t.close()
+    }
+  })
+
+  it('应用没有开通这项权限时，登录和发布照常，只在取评论时提示去开通', async () => {
+    const { DEFAULT_SCOPES } = await import('../src/feishu/app.ts')
+    const { t, pull } = await start({ scopes: DEFAULT_SCOPES.filter((s) => s !== 'docs:document.comment:read') })
+    try {
+      const r = await pull()
+      assert.deepEqual([r.status, r.error.code], [409, 'MISSING_PERMISSION'])
+      assert.match(r.error.message, /读取飞书文档的评论/)
+      assert.match(r.error.link, /^https?:/)
+    } finally {
+      t.close()
+    }
+  })
+})
+

@@ -62,12 +62,12 @@
   }
 
   // ── 接口 ──
-  async function call(method, path, body) {
+  async function call(method, path, body, quiet = false) {
     const res = await fetch(`/api/v1${path}`, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body && JSON.stringify(body) })
     const data = await res.json()
     if (res.ok) return data
-    if (data.error?.code === 'AUTH_REQUIRED') location.href = `/login?next=${encodeURIComponent(location.pathname)}`
-    throw new Error([data.error?.message, data.error?.hint].filter(Boolean).join('。'))
+    if (data.error?.code === 'AUTH_REQUIRED' && !quiet) location.href = `/login?next=${encodeURIComponent(location.pathname)}`
+    throw Object.assign(new Error([data.error?.message, data.error?.hint].filter(Boolean).join('。')), { link: data.error?.link })
   }
   const act = async (method, path, body) => {
     try {
@@ -87,8 +87,8 @@
   }
 
   let shown = ''
-  async function load() {
-    const data = await call('GET', `/documents/${id}/comments`)
+  async function load(quiet = false) {
+    const data = await call('GET', `/documents/${id}/comments`, undefined, quiet)
     if (version && data.version !== version) return renew()
     version = data.version
     const now = JSON.stringify(data)
@@ -222,7 +222,7 @@
     card.append(el('p', { className: `comment-quote${c.kind === 'text' ? '' : ' is-label'}` }, where, moved && el('i', { textContent: moved })))
     const last = c.notes.at(-1)
     for (const n of c.notes) {
-      card.append(el('div', { className: `comment-note is-${n.author}` }, n.author === 'ai' && el('b', { textContent: 'AI' }), el('p', { textContent: n.text })))
+      card.append(el('div', { className: `comment-note is-${n.author}` }, n.author === 'ai' && el('b', { textContent: 'AI' }), n.from === 'feishu' && el('b', { textContent: '飞书' }), el('p', { textContent: n.text })))
       // 改动紧跟在 AI 最后一次的说明后面
       if (n === last && n.author === 'ai') card.append(changeOf(c) ?? '')
     }
@@ -243,6 +243,22 @@
       select(c.id)
     })
     return card
+  }
+
+  /** 取回同事在飞书里写的评论。先放进草稿，用户看过再决定交不交给 AI */
+  async function pull(e) {
+    const notice = $('#review-notice')
+    e.currentTarget.disabled = true
+    notice.hidden = true
+    try {
+      const { pulled } = await call('POST', `/documents/${id}/comments/pull`)
+      await load()
+      say(pulled ? `取回 ${pulled} 条。不需要的可以删掉，其余的一起交给 AI` : '飞书里没有新的评论')
+    } catch (err) {
+      notice.replaceChildren(`${err.message}。`, err.link ? el('a', { href: err.link, target: '_blank', rel: 'noopener', textContent: '去处理' }) : '')
+      notice.hidden = false
+    }
+    render()
   }
 
   /** 没有 AI 在等的时候，用户把这段话发给任意一个 AI */
@@ -284,6 +300,7 @@
     list.replaceChildren(
       live.length ? el('ul', {}, ...live.map(cardOf)) : el('p', { className: 'review-empty', textContent: closed.length ? '评论都处理完了。' : '选中正文里的文字就能提意见。图和表格，把鼠标移上去会出现“评论”。' }),
       ...(closed.length ? [Object.assign(el('details', {}, el('summary', { textContent: `已关闭 ${closed.length}` }), el('ul', {}, ...closed.map(cardOf))), { open: Boolean(wasOpen) })] : []),
+      ...(panel.dataset.cloud ? [button('取回飞书里的评论', pull, 'text-button review-pull')] : []),
     )
     list.scrollTop = top
     footer()
@@ -302,7 +319,7 @@
   let timer
   const poll = async () => {
     clearTimeout(timer)
-    if (!document.hidden) await load().catch(() => {})
+    if (!document.hidden) await load(true).catch(() => {})
     timer = setTimeout(poll, pause())
   }
   document.addEventListener('visibilitychange', () => document.hidden || poll())

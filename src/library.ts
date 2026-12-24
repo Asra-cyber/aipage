@@ -8,6 +8,7 @@ import type { Asset, Doc, Store } from './db.ts'
 import { ApiError } from './errors.ts'
 import { FeishuApi } from './feishu/api.ts'
 import { AuthExpiredError, FeishuError } from './feishu/http.ts'
+import { type Node, Remote } from './feishu/snapshot.ts'
 import { parseFolderLink } from './feishu/link.ts'
 import { type Media, publish, type PublishInput, type PublishResult, requiredCapabilities } from './feishu/publish.ts'
 import { Interrupted, planSync, type Side, type Summary } from './feishu/sync.ts'
@@ -15,13 +16,13 @@ import { parseCloudDoc } from './format/parse.ts'
 import { type AssetInfo, type Rendered, renderCloudDoc } from './format/render.ts'
 import { fileNameOf, isLocalRef, type Mode, readSource, setMeta } from './format/source.ts'
 import { countWords, documentText, tocOf } from './format/text.ts'
-import type { CloudDoc, Local, Problem, TocItem } from './format/types.ts'
+import { type CloudDoc, type Local, type Problem, type TocItem, Type } from './format/types.ts'
 import { assembleFree, freeText, inspectFree, needsMermaid } from './free/page.ts'
 import { sampleDocs, SAMPLES_DIR, STYLES } from './free/presets.ts'
 import { randomCode } from './lib/crypto.ts'
 import { extensionOf, mimeOf } from './lib/files.ts'
 import { decodeDataUrl, downloadImage, imageSize, MAX_FILE_BYTES, MAX_IMAGE_BYTES, prepareImage } from './media.ts'
-import { Review } from './review/review.ts'
+import { Review, type Spot } from './review/review.ts'
 import { toFeishu } from './switch/to-feishu.ts'
 import { toFree } from './switch/to-free.ts'
 
@@ -353,6 +354,34 @@ export class Library {
       throw new ApiError(409, 'CLOUD_CHANGED', `有 ${conflicts.length} 处在飞书里也改过，需要选择用哪一边`, '都用这里的加 --use here，都保留飞书的加 --use feishu，另建一篇加 --new', { conflicts })
     }
     return { ...this.start(doc, input, plan.run, trust), plan: plan.summary }
+  }
+
+  /** 取回飞书文档里没解决的评论。返回新取回的条数 */
+  async pullComments(viewer: Viewer, doc: Doc): Promise<number> {
+    if (!doc.cloud_id) throw new ApiError(409, 'NOT_PUBLISHED', '还没有转成飞书文档')
+    if (!viewer.user) throw this.loginRequired()
+    const status = await this.auth.app.status(this.auth.redirectUri)
+    const [lacking] = status.without
+    const link = canSetupInBrowser(this.config) ? `${this.config.baseUrl}/auth/connect/open` : lacking && this.auth.app.permissionUrl([lacking])
+    if (lacking) throw new ApiError(409, 'MISSING_PERMISSION', `飞书应用还没有开通：${lacking.name}`, '开通后重新登录飞书，再取一次', { link })
+    const api = new FeishuApi(this.auth.client(viewer.user.open_id))
+    try {
+      const [comments, blocks] = [await api.comments(doc.cloud_id), await api.blocks(doc.cloud_id)]
+      const remote = new Remote(blocks)
+      // 上次发布时这一段在源稿里的文字，飞书里后来改过也能对上；图片按第几张找
+      const spots = new Map<string, Spot>()
+      let images = 0
+      const visit = (n: Node) => {
+        spots.set(n.id, n.type === Type.Image || n.type === Type.Board ? { image: images++ } : { text: n.text })
+        n.kids.forEach(visit)
+      }
+      this.store.snapshot(doc.id, doc.cloud_id)?.roots.forEach(visit)
+      return this.review.pull(doc, comments, new Map(blocks.flatMap((b) => (b.comment_ids ?? []).map((id) => [id, spots.get(b.block_id) ?? { text: remote.text(b.block_id) }] as const))))
+    } catch (err) {
+      if (err instanceof FeishuError && err.scopeMissing) throw new ApiError(409, 'MISSING_PERMISSION', '现在的登录没有读取评论的权限', '重新登录飞书后再取一次', { link: `${this.config.baseUrl}/auth/login?next=${encodeURIComponent(`/d/${doc.id}/`)}` })
+      if (err instanceof FeishuError && GONE.has(err.code)) throw new ApiError(404, 'NOT_FOUND', '这篇飞书文档已经删除，或没有权限打开')
+      throw err
+    }
   }
 
   private loginRequired() {

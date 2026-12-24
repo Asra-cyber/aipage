@@ -21,7 +21,7 @@ export const PUBLIC_DIR = join(ROOT, 'public')
 /** 供用户安装的命令行工具，由 npm run build 生成 */
 export const CLI_PACKAGE = join(ROOT, 'dist/aipage-cli.tgz')
 
-export const articleHeader = (title: string, meta?: Raw, line?: number): Raw => html`<header class="article-header"><h1${line && raw(` data-line="${line}"`)}>${title}</h1>${meta}</header>`
+export const articleHeader = (title: string, meta?: Raw, line?: number): Raw => html`<header class="article-header"><h1${line && raw(` data-source-line="${line}"`)}>${title}</h1>${meta}</header>`
 
 /** 目录只取最靠前的三级标题，缩进按实际出现的最高级别计算。mini 时收成一列细线，鼠标移上去才展开 */
 export function tocNav(toc: TocItem[], mini = false): Raw | null {

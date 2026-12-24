@@ -208,6 +208,20 @@ describe('局部更新飞书文档', () => {
     }
   })
 
+  it('撤不掉的多余内容会记下来，下次更新时先删掉', async () => {
+    const { id, cloud } = await create('<p>第一段文字</p><ul><li>要点一</li></ul>')
+    await change(id, '<p>第一段文字</p><p>新增一段</p><ul><li>要点一<ul><li>里层新增</li></ul></li></ul>')
+    // 写完新内容后，后面的写入和撤销都失败
+    t.mock.broken.add('batch_delete')
+    t.mock.broken.add('batch_update')
+    await change(id, '<p>第一段文字改了</p><p>新增一段</p><ul><li>要点一<ul><li>里层新增</li></ul></li></ul>')
+    assert.equal((await t.publish(id)).json.cloud.state, 'failed')
+    t.mock.broken.clear()
+    assert.ok(texts(cloud).includes('里层新增'))
+    await update(id)
+    assert.deepEqual(texts(cloud), ['第一段文字改了', '新增一段', '要点一', '里层新增'])
+  })
+
   it('升级前发布的文档没有记录：没人动过就按内容更新，动过就先问', async () => {
     const make = async () => {
       const made = await create('<h1>标题</h1><p>第一段文字</p><p>第二段文字</p><ul><li>要点</li></ul>')

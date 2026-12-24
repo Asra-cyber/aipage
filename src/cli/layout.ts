@@ -15,7 +15,7 @@ export const SETTLE = String.raw`(async () => {
 /** 检查排版，返回 { height, problems, cuts }。cuts 是适合切开长图的位置 */
 export const INSPECT = String.raw`(() => {
   const problems = []
-  const lineOf = (el) => Number(el?.closest?.('[data-line]')?.dataset.line ?? 0)
+  const lineOf = (el) => Number(el?.closest?.('[data-source-line]')?.dataset.sourceLine ?? 0)
   const words = (text) => text.replace(/\s+/g, ' ').trim()
   const quote = (text) => { const t = words(text); return '「' + (t.length > 24 ? t.slice(0, 24) + '…' : t) + '」' }
   const add = (message, hint, line) => {
@@ -146,7 +146,7 @@ export const OVERFLOW = String.raw`(() => {
     if (!clipped && (!worst || r.right >= worst.right)) worst = { el, right: r.right }
   }
   const el = worst?.el
-  return { extra: Math.round(extra), line: Number(el?.closest('[data-line]')?.dataset.line ?? 0), tag: el ? el.tagName.toLowerCase() : '' }
+  return { extra: Math.round(extra), line: Number(el?.closest('[data-source-line]')?.dataset.sourceLine ?? 0), tag: el ? el.tagName.toLowerCase() : '' }
 })()`
 
 /** 把长页面切成几张：每张不超过 limit，尽量落在段落之间 */

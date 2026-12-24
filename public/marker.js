@@ -1,7 +1,7 @@
 // 在文章里圈选内容，并标出有评论的地方。
 // 飞书文档直接在页面里运行；自由排版的网页在隔离的框架里运行，只能告诉外面圈了什么，看不到评论的内容。
 (() => {
-  const LINE = '[data-line]'
+  const LINE = '[data-source-line]'
   /** 不属于正文的文字 */
   const SKIP = 'script, style, template, noscript, .article-meta, .code figcaption, .hd-fold, .katex-mathml, .todos input, a[href^="#source-"]'
   const BLOCK = '.image, .diagram, .table-scroll, .file, .embed, img, svg, canvas, video, iframe, table, pre.mermaid'
@@ -46,7 +46,7 @@
       }
       return { nodes, all }
     }
-    const lineOf = (node) => Number((node.nodeType === 1 ? node : node.parentElement)?.closest(LINE)?.dataset.line ?? 0)
+    const lineOf = (node) => Number((node.nodeType === 1 ? node : node.parentElement)?.closest(LINE)?.dataset.sourceLine ?? 0)
 
     /** 去掉空白后的第 count 个字，在原来的文字里是第几个 */
     function rawOffset(data, count) {
@@ -191,7 +191,7 @@
         }
       }
       // 文字改过，标出整段
-      const els = [...root.querySelectorAll(LINE)].filter((el) => el.dataset.line >= mark.line && el.dataset.line <= mark.end_line)
+      const els = [...root.querySelectorAll(LINE)].filter((el) => el.dataset.sourceLine >= mark.line && el.dataset.sourceLine <= mark.end_line)
       const inner = els.filter((el) => !els.some((other) => other !== el && el.contains(other)))
       return inner.length ? { ranges: inner.map(selectAll) } : null
     }

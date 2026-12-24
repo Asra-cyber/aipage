@@ -277,6 +277,11 @@ export function privateApi(config: Config, store: Store, library: Library) {
     byUser(c)
     return c.json({ submitted: library.review.submit(find(c.get('viewer'), c.req.param('id'))) })
   })
+  /** 把飞书文档里的评论取回来，先放进草稿 */
+  api.post('/documents/:id/comments/pull', async (c) => {
+    byUser(c)
+    return c.json({ pulled: await library.pullComments(c.get('viewer'), find(c.get('viewer'), c.req.param('id'))) })
+  })
   api.post('/documents/:id/comments/finish', (c) => {
     byUser(c)
     library.review.finish(find(c.get('viewer'), c.req.param('id')))
@@ -298,9 +303,9 @@ export function privateApi(config: Config, store: Store, library: Library) {
   })
   api.delete('/comments/:id', (c) => {
     byUser(c)
-    const { id } = comment(c.get('viewer'), c.req.param('id'))
-    store.deleteComment(id)
-    return c.json({ id, deleted: true })
+    const found = comment(c.get('viewer'), c.req.param('id'))
+    library.review.remove(found)
+    return c.json({ id: found.id, deleted: true })
   })
 
   api.post('/documents/:id/publish', async (c) => {

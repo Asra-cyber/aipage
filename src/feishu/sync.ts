@@ -491,7 +491,12 @@ class Sync {
     try {
       this.url = this.work.url || (await this.writer.url())
       onProgress('写入新增的内容', 8)
-      for (const id of this.work.strays) await this.drop(this.docId, [id])
+      const strays = new Set(this.work.strays)
+      for (const id of strays) {
+        // 外层也是多余的，删外层时一起删掉
+        const parent = this.before.get(id)?.parent_id
+        if (parent !== undefined && !strays.has(parent)) await this.drop(parent || this.docId, [id])
+      }
       await this.addTo(this.work.list)
       await this.addLines()
       await this.writer.fill()

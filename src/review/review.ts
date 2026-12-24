@@ -1,7 +1,8 @@
 import type { Comment, CommentState, Doc, Note, Store } from '../db.ts'
 import { ApiError } from '../errors.ts'
+import type { RemoteComment } from '../feishu/api.ts'
 import { readSource } from '../format/source.ts'
-import { align, type Change, changes } from '../lib/align.ts'
+import { align, type Change, changes, common } from '../lib/align.ts'
 import { randomCode } from '../lib/crypto.ts'
 import { locate, occurrences, type Passages, passagesOf, type Pick, squash, unitsOf } from './passages.ts'
 
@@ -66,7 +67,7 @@ export class Review {
 
   add(doc: Doc, text: unknown, pick?: Partial<Pick>): Comment {
     const now = Date.now()
-    const base = { id: randomCode(8), doc_id: doc.id, state: 'draft' as const, before: null, notes: [{ author: 'user' as const, text: valid(text), at: now }], created_at: now, updated_at: now }
+    const base = { id: randomCode(8), doc_id: doc.id, state: 'draft' as const, before: null, origin: null, notes: [{ author: 'user' as const, text: valid(text), at: now }], created_at: now, updated_at: now }
     let comment: Comment = { ...base, kind: 'page', quote: '', label: '全文', first: -1, last: -1 }
     if (pick) {
       const number = (value: unknown) => (Number.isInteger(value) && Number(value) >= 0 ? Number(value) : 0)
@@ -101,6 +102,49 @@ export class Review {
     return next
   }
 
+  /** 从飞书取回的评论删掉后要记住，下次不再取回 */
+  remove(comment: Comment) {
+    if (comment.origin) this.store.saveComment({ ...comment, state: 'ignored', updated_at: Date.now() })
+    else this.store.deleteComment(comment.id)
+  }
+
+  /**
+   * 把飞书文档里没解决的评论放进来，先当作草稿，由用户决定要不要交给 AI。
+   * spots 是每条评论所在的那一段文字，或第几张图，用来找到源码里的对应位置。返回新取回的条数
+   */
+  pull(doc: Doc, remote: RemoteComment[], spots: Map<string, Spot>): number {
+    const known = new Map(this.store.comments(doc.id).flatMap((c) => (c.origin ? [[c.origin.id, c] as const] : [])))
+    const passages = this.passages(doc)
+    let count = 0
+    for (const r of remote) {
+      const replies = (r.reply_list?.replies ?? []).map((x) => ({
+        author: 'user' as const, from: 'feishu' as const, at: (x.create_time ?? 0) * 1000,
+        text: (x.content?.elements ?? []).map((e) => e.text_run?.text ?? e.docs_link?.url ?? (e.type === 'person' ? '@同事' : '')).join('').trim().slice(0, MAX_TEXT) || '（图片或表情）',
+      }))
+      if (!replies.length) continue
+      const old = known.get(r.comment_id)
+      if (old) {
+        // 飞书里又有新的回复，重新轮到用户决定
+        const more = replies.slice(old.origin!.replies)
+        if (!more.length || old.state === 'ignored') continue
+        this.store.saveComment({ ...old, state: 'draft', notes: [...old.notes, ...more], origin: { id: r.comment_id, replies: replies.length }, updated_at: Date.now() })
+        count++
+        continue
+      }
+      const quote = (r.quote ?? '').trim()
+      const spot = r.is_whole ? undefined : spots.get(r.comment_id)
+      const drawing = spot?.image === undefined ? undefined : passages.blocks.filter(isImage)[spot.image]
+      const [first, last] = r.is_whole ? [-1, -1] : drawing ? [drawing.first, drawing.last] : placeOf(passages, quote, spot?.text)
+      const now = Date.now()
+      this.store.saveComment({
+        id: randomCode(8), doc_id: doc.id, kind: r.is_whole ? 'page' : drawing ? 'block' : 'text', quote: r.is_whole || drawing ? '' : quote.slice(0, 20_000), label: r.is_whole ? '全文' : (drawing?.label ?? ''), first, last,
+        state: 'draft', before: null, notes: replies, origin: { id: r.comment_id, replies: replies.length }, created_at: now, updated_at: now,
+      })
+      count++
+    }
+    return count
+  }
+
   close(comment: Comment) {
     this.store.saveComment({ ...comment, state: 'closed', updated_at: Date.now() })
   }
@@ -126,14 +170,14 @@ export class Review {
 
   // ───────────────────────── 显示 ─────────────────────────
 
-  counts(docId: string): Partial<Record<Exclude<CommentState, 'closed'>, number>> | undefined {
-    const states = this.store.comments(docId).map((c) => c.state).filter((s) => s !== 'closed')
+  counts(docId: string): Partial<Record<'draft' | 'open' | 'done', number>> | undefined {
+    const states = this.store.comments(docId).map((c) => c.state).filter((s) => s !== 'closed' && s !== 'ignored')
     return states.length ? Object.fromEntries([...new Set(states)].map((s) => [s, states.filter((x) => x === s).length])) : undefined
   }
 
   /** 按在文中的先后排列，对全文提的放在最前 */
   view(doc: Doc): CommentView[] {
-    const comments = this.store.comments(doc.id)
+    const comments = this.store.comments(doc.id).filter((c) => c.state !== 'ignored')
     if (!comments.length) return []
     const passages = this.passages(doc)
     const order = (c: Comment) => (c.kind === 'page' ? -1 : c.first < 0 ? Number.POSITIVE_INFINITY : c.first)
@@ -205,6 +249,28 @@ export class Review {
     }
   }
 }
+
+/** 飞书评论所在的位置 */
+export interface Spot {
+  text?: string
+  /** 全文第几张图，从 0 开始 */
+  image?: number
+}
+
+const isImage = (b: { label: string }) => b.label.startsWith('图')
+
+/** 飞书评论对应源码的哪一段：先按整段文字找，再按圈中的原文找 */
+function placeOf(passages: Passages, quote: string, text: string | undefined): [number, number] {
+  const whole = text ? squash(text) : ''
+  const at = whole ? passages.list.findIndex((p) => p.text === whole) : -1
+  if (at >= 0) return [at, at]
+  const found = occurrences(passages, quote)
+  if (!found.length || !whole) return found[0] ?? [-1, -1]
+  // 这一段后来改过：取原文相同、整段又最像的一处
+  return found.reduce((best, f) => (closeness(passages.list[f[0]]!.text, whole) > closeness(passages.list[best[0]]!.text, whole) ? f : best))
+}
+
+const closeness = (a: string, b: string) => common([...a], [...b]).length / Math.max(a.length, b.length, 1)
 
 function move(c: Comment, map: ([number, number] | null)[], after: Passages): [number, number] {
   const spots = c.first < 0 ? [] : map.slice(c.first, c.last + 1).filter((r) => r !== null)

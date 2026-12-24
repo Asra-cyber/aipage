@@ -35,6 +35,8 @@ export interface Source {
   style: string
   /** 飞书文档模式的配色 */
   palette: string
+  /** 所有标题自动编号 */
+  numbered: boolean
   title: string
   titleLine: number
   cover: string
@@ -54,6 +56,7 @@ export function readSource(input: string): Source {
     mode: meta('mode').toLowerCase() === 'free' ? 'free' : 'feishu',
     style: meta('style').toLowerCase(),
     palette: meta('palette').toLowerCase(),
+    numbered: meta('numbering').toLowerCase() === 'auto',
     cover: meta('cover'),
     title: title ? textContent(title).replace(/\s+/g, ' ').trim() : '',
     titleLine: title ? lineOf(title) : 0,
