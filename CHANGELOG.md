@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/Asra-cyber/aipage/compare/v1.1.1...v1.2.0) (2026-12-24)
+
+
+### 新功能
+
+* 用 ~/.aipage/service update 更新到最新版本 ([756f708](https://github.com/Asra-cyber/aipage/commit/756f708d7ed026a0815e3cd65416d35dab416a49))
+
 ## [1.1.1](https://github.com/Asra-cyber/aipage/compare/v1.1.0...v1.1.1) (2026-12-24)
 
 
