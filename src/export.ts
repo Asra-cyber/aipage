@@ -2,11 +2,14 @@ import { readdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Doc } from './db.ts'
-import { paletteCss, paletteOf } from './format/palettes.ts'
+import { paintSvg, paletteCss, paletteOf } from './format/palettes.ts'
+import { toMarkdown } from './format/markdown.ts'
 import type { Feature, Rendered } from './format/render.ts'
-import type { TocItem } from './format/types.ts'
+import { fileNameOf } from './format/source.ts'
+import { type TocItem, Type } from './format/types.ts'
 import { MERMAID_START, needsMermaid } from './free/page.ts'
 import { html, type Raw, raw } from './lib/html.ts'
+import { zip, type ZipEntry } from './lib/zip.ts'
 import type { Library } from './library.ts'
 
 const distOf = (name: string) => dirname(fileURLToPath(import.meta.resolve(name)))
@@ -17,6 +20,13 @@ export const VENDOR = {
   mermaid: join(distOf('mermaid'), 'mermaid.min.js'),
 }
 const ROOT = join(import.meta.dirname, '..')
+/** 编辑器用到的模块，浏览器直接加载，不需要打包。importmap 告诉浏览器去哪里找 */
+const MODULES = [
+  ...['model', 'state', 'view', 'transform', 'keymap', 'history', 'commands', 'schema-list', 'inputrules', 'tables', 'dropcursor', 'gapcursor'].map((name) => `prosemirror-${name}`),
+  'orderedmap', 'rope-sequence', 'w3c-keyname', 'katex',
+]
+export const LIBRARIES = new Map(MODULES.map((name) => [name, fileURLToPath(import.meta.resolve(name))]))
+export const IMPORT_MAP = JSON.stringify({ imports: Object.fromEntries(MODULES.map((name) => [name, `/static/lib/${name}.js`])) })
 export const PUBLIC_DIR = join(ROOT, 'public')
 /** 供用户安装的命令行工具，由 npm run build 生成 */
 export const CLI_PACKAGE = join(ROOT, 'dist/aipage-cli.tgz')
@@ -96,3 +106,37 @@ export async function exportHtml(library: Library, doc: Doc): Promise<string> {
   // 脚本放在正文之后，内嵌脚本不支持 defer
   return page.replace('</body>', () => `${mermaid ? script(mermaid).value : ''}${script(js).value}\n</body>`)
 }
+
+/** 只有文字时是一个 .md 文件；有图片或附件时，和它们一起打包成 zip */
+export async function exportMarkdown(library: Library, doc: Doc, timeZone: string): Promise<{ name: string; type: string; body: Buffer }> {
+  const cloud = library.cloudOf(doc)
+  const refs = new Set([cloud.cover, ...[...cloud.blocks.values()].map((b) => b.local.src ?? '')])
+  const found = new Map((await Promise.all([...refs].map(async (ref) => [ref, await library.readAsset(doc, ref)] as const))).filter((f): f is [string, Buffer] => Boolean(f[1])))
+  const attachments = new Set([...cloud.blocks.values()].filter((b) => b.block_type === Type.File).map((b) => b.local.src))
+  const entries = new Map<string, ZipEntry>()
+  /** 不同目录下的文件可能重名，后面的加上序号 */
+  const add = (key: string, folder: string, name: string, data: Uint8Array): string => {
+    const known = entries.get(key)
+    if (known) return known.name
+    const [, stem = name, ext = ''] = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').match(/^(.*?)(\.\w+)?$/) ?? []
+    const taken = new Set([...entries.values()].map((e) => e.name.toLowerCase()))
+    let path = `${folder}/${stem}${ext}`
+    for (let i = 2; taken.has(path.toLowerCase()); i++) path = `${folder}/${stem}-${i}${ext}`
+    entries.set(key, { name: path, data })
+    return path
+  }
+  const text = toMarkdown(cloud, {
+    timeZone,
+    file: (source) => {
+      if ('svg' in source) return add(source.svg, 'images', '图.svg', Buffer.from(paintSvg(source.svg, paletteOf(cloud.palette))))
+      const data = found.get(source.ref)
+      return data ? add(source.ref, attachments.has(source.ref) ? 'files' : 'images', fileNameOf(source.ref) || '文件', data) : ''
+    },
+  })
+  const name = fileTitle(doc)
+  if (!entries.size) return { name: `${name}.md`, type: 'text/markdown; charset=utf-8', body: Buffer.from(text) }
+  return { name: `${name}.zip`, type: 'application/zip', body: zip([{ name: `${name}.md`, data: Buffer.from(text) }, ...entries.values()]) }
+}
+
+/** 可以用作文件名的标题 */
+export const fileTitle = (doc: Doc) => doc.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80)

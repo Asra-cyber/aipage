@@ -84,14 +84,16 @@
     hd.querySelector('.hd-fold').setAttribute('aria-expanded', String(!fold))
     layoutFolds(hd.parentElement)
   }
-  for (const hd of document.querySelectorAll('.article > .hd, .article .nest > .hd')) {
-    const next = hd.nextElementSibling
-    if (!next || next.matches('.pager') || (levelOf(next) && levelOf(next) <= levelOf(hd))) continue
-    const button = Object.assign(document.createElement('button'), { type: 'button', className: 'hd-fold', title: '收起或展开这一节' })
-    button.setAttribute('aria-expanded', 'true')
-    button.setAttribute('aria-label', `收起或展开：${hd.textContent}`)
-    button.addEventListener('click', () => setFold(hd, !hd.classList.contains('is-folded')))
-    hd.prepend(button)
+  function addFolds() {
+    for (const hd of document.querySelectorAll('.article > .hd, .article:not(.is-editing) .nest > .hd')) {
+      const next = hd.nextElementSibling
+      if (!next || next.matches('.pager') || (levelOf(next) && levelOf(next) <= levelOf(hd)) || hd.querySelector('.hd-fold')) continue
+      const button = Object.assign(document.createElement('button'), { type: 'button', className: 'hd-fold', title: '收起或展开这一节' })
+      button.setAttribute('aria-expanded', 'true')
+      button.setAttribute('aria-label', `收起或展开：${hd.textContent}`)
+      button.addEventListener('click', () => setFold(hd, !hd.classList.contains('is-folded')))
+      hd.prepend(button)
+    }
   }
 
   /** 目标在收起的内容里时，先逐层展开。返回有没有展开过 */
@@ -118,19 +120,19 @@
   document.addEventListener('click', (e) => {
     if (e.target.closest('a[href^="#"]')?.hash === location.hash) revealHash()
   })
-  revealHash()
   addEventListener('beforeprint', () => {
     for (const d of document.querySelectorAll('.article details')) d.open = true
     for (const hd of document.querySelectorAll('.is-folded')) setFold(hd, false)
   })
 
   // ── 目录 ──
-  const toc = document.querySelector('.toc')
-  if (toc) {
+  /** 编辑时目录会换成新的，signal 用来去掉旧目录的监听 */
+  function setupToc(signal) {
+    const toc = document.querySelector('.toc')
+    if (!toc) return
     const list = toc.querySelector('.toc-list')
     const toggle = toc.querySelector('.toc-toggle')
-    const links = new Map([...toc.querySelectorAll('a')].map((a) => [targetOf(a.hash), a]))
-    const heads = [...links.keys()].filter(Boolean)
+    const links = [...toc.querySelectorAll('a')]
     const branches = [...toc.querySelectorAll('.toc-fold')]
     /** 用户自己展开或收起过的章节，不再自动变化 */
     const chosen = new Map()
@@ -138,19 +140,18 @@
 
     /** 放得下就全部展开，放不下只展开正在读的那一章 */
     function layoutBranches() {
-      const roomy = links.size * 31 < innerHeight - 170
-      for (const button of branches) button.setAttribute('aria-expanded', String(chosen.get(button) ?? (roomy || button.parentElement.contains(links.get(current)))))
+      const roomy = links.length * 31 < innerHeight - 170
+      for (const button of branches) button.setAttribute('aria-expanded', String(chosen.get(button) ?? (roomy || button.parentElement.contains(current))))
     }
     function follow() {
       // 收起的内容没有位置，跳过
-      const shown = heads.filter((h) => h.getClientRects().length)
-      let head = shown[0]
-      for (const h of shown) if (h.getBoundingClientRect().top < 120) head = h
-      if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) head = shown.at(-1)
-      if (!head || head === current) return
-      links.get(current)?.removeAttribute('aria-current')
-      current = head
-      const link = links.get(head)
+      const shown = links.map((a) => [a, targetOf(a.hash)]).filter(([, h]) => h?.getClientRects().length)
+      let link = shown[0]?.[0]
+      for (const [a, h] of shown) if (h.getBoundingClientRect().top < 120) link = a
+      if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) link = shown.at(-1)?.[0]
+      if (!link || link === current) return
+      current?.removeAttribute('aria-current')
+      current = link
       link.setAttribute('aria-current', 'true')
       layoutBranches()
       const [box, at] = [list.getBoundingClientRect(), link.getBoundingClientRect()]
@@ -160,7 +161,7 @@
       button.addEventListener('click', () => {
         chosen.set(button, button.getAttribute('aria-expanded') !== 'true')
         layoutBranches()
-      })
+      }, { signal })
     }
 
     // 正文右边放不下时总是收起，移上去临时展开；放得下时听用户的
@@ -180,21 +181,24 @@
       toggle.blur()
       toc.classList.remove('is-peek')
       layoutToc()
-    })
+    }, { signal })
     // 收起时鼠标移上去临时展开。用类而不是 :hover，点收起后才不会因为鼠标还在上面又弹出来
-    toc.addEventListener('mouseenter', () => toc.classList.add('is-peek'))
-    toc.addEventListener('mouseleave', () => toc.classList.remove('is-peek'))
-    toc.addEventListener('focusin', (e) => e.target.matches(':focus-visible') && toc.classList.add('is-peek'))
-    toc.addEventListener('focusout', (e) => toc.contains(e.relatedTarget) || toc.classList.remove('is-peek'))
-    new ResizeObserver(layoutToc).observe(toc.parentElement)
+    toc.addEventListener('mouseenter', () => toc.classList.add('is-peek'), { signal })
+    toc.addEventListener('mouseleave', () => toc.classList.remove('is-peek'), { signal })
+    toc.addEventListener('focusin', (e) => e.target.matches(':focus-visible') && toc.classList.add('is-peek'), { signal })
+    toc.addEventListener('focusout', (e) => toc.contains(e.relatedTarget) || toc.classList.remove('is-peek'), { signal })
+    const observer = new ResizeObserver(layoutToc)
+    observer.observe(toc.parentElement)
+    signal.addEventListener('abort', () => observer.disconnect())
     layoutToc()
-    addEventListener('scroll', follow, { passive: true })
-    addEventListener('resize', layoutBranches)
+    addEventListener('scroll', follow, { passive: true, signal })
+    addEventListener('resize', layoutBranches, { signal })
     layoutBranches()
     follow()
   }
 
-  if (window.mermaid) {
+  // ── Mermaid ──
+  function startMermaid() {
     const dark = getComputedStyle(document.documentElement).colorScheme.includes('dark')
       && (document.documentElement.dataset.theme === 'dark' || matchMedia('(prefers-color-scheme: dark)').matches)
     // 图的颜色取自当前配色。变量写成 light-dark()，借一个元素换算成实际颜色
@@ -232,6 +236,28 @@
       gantt: { axisFormat: '%m-%d' },
       themeCSS: `.node * { filter: none !important; } .marker { fill: ${colors.line}; stroke: ${colors.line}; } .grid .tick line { stroke: ${colors.grid}; opacity: 0.6; } [class*="section-"] line { stroke: none; } .section-root :is(circle, rect, path) { fill: ${root[0]} !important; } .section-root text, .section-root span { fill: ${root[1]} !important; color: ${root[1]} !important; } ${shapes}`,
     })
-    window.mermaid.run({ querySelector: 'pre.mermaid', suppressErrors: true })
   }
+  let started = false
+  /** 画出还没有画过的图。编辑时改了图表也用它 */
+  async function drawDiagrams(root = document) {
+    const nodes = [...root.querySelectorAll('pre.mermaid:not([data-processed])')]
+    if (!window.mermaid || !nodes.length) return
+    if (!started) startMermaid()
+    started = true
+    await window.mermaid.run({ nodes, suppressErrors: true })
+  }
+  window.drawDiagrams = drawDiagrams
+
+  let current
+  function setup() {
+    current?.abort()
+    current = new AbortController()
+    addFolds()
+    setupToc(current.signal)
+    drawDiagrams()
+  }
+  setup()
+  revealHash()
+  // 在阅读和编辑之间切换后，正文和目录都是新的
+  document.addEventListener('article:change', setup)
 })()

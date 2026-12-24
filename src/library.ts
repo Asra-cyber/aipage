@@ -10,11 +10,14 @@ import { FeishuApi } from './feishu/api.ts'
 import { AuthExpiredError, FeishuError } from './feishu/http.ts'
 import { parseFolderLink } from './feishu/link.ts'
 import { type Media, publish, requiredCapabilities } from './feishu/publish.ts'
+import { applyEditable, type EditNode, EditReader, linesOf, toEditable } from './format/editable.ts'
+import { LANGUAGES } from './format/languages.ts'
 import { parseCloudDoc } from './format/parse.ts'
-import { type AssetInfo, type Rendered, renderCloudDoc } from './format/render.ts'
+import { type AssetInfo, highlight, type Rendered, renderCloudDoc, type RenderOptions } from './format/render.ts'
 import { fileNameOf, isLocalRef, type Mode, readSource, setMeta } from './format/source.ts'
-import { countWords, documentText, tocOf } from './format/text.ts'
-import type { CloudDoc, Local, Problem, TocItem } from './format/types.ts'
+import { countWords, documentText, plainText, tocOf, walk } from './format/text.ts'
+import { type CloudDoc, type Local, type Problem, type TocItem, Type } from './format/types.ts'
+import { applyChanges, type FreeChanges, markRegions } from './free/edit.ts'
 import { assembleFree, freeText, inspectFree, needsMermaid } from './free/page.ts'
 import { sampleDocs, SAMPLES_DIR, STYLES } from './free/presets.ts'
 import { randomCode } from './lib/crypto.ts'
@@ -37,6 +40,9 @@ export interface Inspection {
   /** 仅飞书文档模式 */
   cloud?: CloudDoc
 }
+
+/** 在网页上改过的内容。飞书文档提交编辑器里的全部内容，自由排版提交打开时的源码和改过的文字 */
+export type Edit = { title: string; content: EditNode[] } | { title?: string; html: string; changes: FreeChanges }
 
 export interface PublishOptions {
   /** 另建一篇，而不是更新之前转换的那篇 */
@@ -63,8 +69,6 @@ export class Library {
   private readonly config: Config
   private readonly store: Store
   private readonly auth: Auth
-  /** 编辑器里还没保存的内容，只用于预览 */
-  private readonly drafts = new Map<string, string>()
 
   constructor(config: Config, store: Store, auth: Auth) {
     this.config = config
@@ -89,7 +93,7 @@ export class Library {
   // ───────────────────────── 保存 ─────────────────────────
 
   /** 有问题的内容也会保存，由调用方决定怎么提示；转成飞书文档前必须改好 */
-  async save(viewer: Viewer, html: string, target: { id?: string; key?: string } = {}): Promise<{ doc: Doc; inspection: Inspection }> {
+  async save(viewer: Viewer, html: string, target: { id?: string; key?: string; keepFiles?: boolean } = {}): Promise<{ doc: Doc; inspection: Inspection }> {
     const inspection = this.inspect(html)
     const { mode, style, title, text } = inspection
     const now = Date.now()
@@ -100,8 +104,7 @@ export class Library {
       // 换了写作方式的内容会整篇替换，先留下原来的那一版
       if (existing.mode !== mode) this.store.saveVersion(existing.id, { html: existing.html, updated_at: existing.updated_at, matches: 0 })
       if (existing.html !== html) this.store.updateDoc(existing.id, { ...content, updated_at: Math.max(now, existing.updated_at + 1) })
-      await this.pruneAssets(existing.id, [...inspection.files, ...this.otherFiles(existing.id)])
-      this.drafts.delete(existing.id)
+      if (!target.keepFiles) await this.pruneAssets(existing.id, [...inspection.files, ...this.otherFiles(existing.id)])
       return { doc: this.store.doc(viewer.owner, existing.id)!, inspection }
     }
     const id = randomCode(12)
@@ -153,7 +156,6 @@ export class Library {
       const { mode, style, title, text } = this.inspect(html)
       this.store.updateDoc(doc.id, { html, mode, style, title, excerpt: text.replace(/\s+/g, ' ').trim().slice(0, 140), word_count: countWords(text), updated_at })
       this.store.saveVersion(doc.id, { html: doc.html, updated_at: doc.updated_at, matches: updated_at })
-      this.drafts.delete(doc.id)
       return { doc: this.store.doc(viewer.owner, doc.id)!, lost }
     }
     const now = Math.max(Date.now(), doc.updated_at + 1)
@@ -197,20 +199,46 @@ export class Library {
 
   async remove(doc: Doc) {
     this.store.deleteDoc(doc.owner, doc.id)
-    this.drafts.delete(doc.id)
     await rm(this.assetDir(doc.id), { recursive: true, force: true })
   }
 
-  setDraft(doc: Doc, html: string): Inspection {
-    const inspection = this.inspect(html)
-    if (this.drafts.size > 50) this.drafts.delete(this.drafts.keys().next().value!)
-    this.drafts.set(doc.id, html)
-    return inspection
+  // ───────────────────────── 在网页上编辑 ─────────────────────────
+
+  /** 编辑器打开时的内容。highlights 是每个代码块着色后的样子，按先后排列；languages 是可以选的代码语言 */
+  editable(doc: Doc): { content: EditNode; highlights: string[]; languages: string[]; inspection: Inspection } {
+    const inspection = this.inspect(doc.html)
+    const cloud = inspection.cloud!
+    const codes = [...walk(cloud.blocks, cloud.roots)].filter((b) => b.block_type === Type.Code)
+    return {
+      content: toEditable(cloud, { ...this.renderOptions(doc), palette: cloud.palette }),
+      highlights: codes.map((b) => highlight(plainText(b.text), LANGUAGES[b.text!.style?.language ?? 1]?.[1])),
+      languages: Object.values(LANGUAGES).map(([name]) => name),
+      inspection,
+    }
   }
 
-  modeOf = (doc: Doc, draft: boolean): Mode => (draft && this.drafts.has(doc.id) ? readSource(this.drafts.get(doc.id)!).mode : doc.mode)
+  /** 把一小段 HTML 换成编辑器里的内容，用于插入图片、附件和图表 */
+  fragment(doc: Doc, html: string): EditNode[] {
+    const cloud = parseCloudDoc(readSource(`<!DOCTYPE html><html><head><title>x</title></head><body>${html}</body></html>`), this.config.timeZone)
+    return new EditReader(cloud.blocks, this.config.timeZone, { ...this.renderOptions(doc), palette: doc.style }).nodes(cloud.roots)
+  }
 
-  private htmlOf = (doc: Doc, draft: boolean) => (draft ? this.drafts.get(doc.id) : undefined) ?? doc.html
+  /**
+   * 保存网页上的修改。base 是打开编辑器或上次保存时的修改时间，对不上说明别处改过，不能直接覆盖。
+   * 编辑过程中不清理文件，删掉的图片还能撤销回来；done 表示编辑结束，这时再清理。
+   */
+  async saveEdit(viewer: Viewer, doc: Doc, edit: Edit, options: { base: number; force: boolean; done: boolean }): Promise<{ doc: Doc; inspection: Inspection }> {
+    if (options.base !== doc.updated_at && !options.force) throw new ApiError(409, 'CHANGED', '这篇文档在别处改过', '载入最新的内容，或者用这里的内容覆盖')
+    if ('content' in edit !== (doc.mode === 'feishu')) throw new ApiError(409, 'CHANGED', '这篇文档的写作方式已经改变', '刷新页面后重试')
+    const html = 'content' in edit ? applyEditable(doc.html, edit.title, edit.content, this.config.timeZone) : applyChanges(edit.html, edit.changes, edit.title)
+    return this.save(viewer, html, { id: doc.id, keepFiles: !options.done })
+  }
+
+  /** 每个问题在编辑器里的第几个顶层节点；标题等不在正文里的问题没有位置 */
+  locate({ cloud, problems }: Inspection): (Problem & { at: number[] })[] {
+    const starts = cloud ? linesOf(cloud, this.config.timeZone) : []
+    return problems.map((p) => ({ ...p, at: [...new Set(p.lines.map((line) => starts.findLastIndex((start) => start <= line)))].filter((i) => i >= 0) }))
+  }
 
   // ───────────────────────── 素材 ─────────────────────────
 
@@ -253,23 +281,42 @@ export class Library {
 
   // ───────────────────────── 显示 ─────────────────────────
 
-  /** 飞书文档模式的正文。inline 时素材直接写进网页，可以离线打开 */
-  async article(doc: Doc, opts: { inline?: boolean; draft?: boolean } = {}): Promise<Rendered & { inspection: Inspection }> {
-    const inspection = this.inspect(this.htmlOf(doc, Boolean(opts.draft)))
-    const data = opts.inline ? await this.dataUrls(doc.id) : undefined
+  /** data 是直接写进网页的素材，不给时引用服务上的地址 */
+  private renderOptions(doc: Doc, data?: Map<string, string>): RenderOptions {
     const assets = new Map(this.store.assets(doc.id).map((a) => [a.ref, a]))
-    const asset = (ref: string): AssetInfo | undefined => {
-      const a = assets.get(ref)
-      return a && { url: data ? (data.get(ref) ?? '') : `/d/${doc.id}/assets/${a.file}`, size: a.size, width: a.width || undefined, height: a.height || undefined }
+    return {
+      timeZone: this.config.timeZone,
+      asset: (ref): AssetInfo | undefined => {
+        const a = assets.get(ref)
+        return a && { url: data ? (data.get(ref) ?? '') : `/d/${doc.id}/assets/${a.file}`, size: a.size, width: a.width || undefined, height: a.height || undefined }
+      },
     }
-    return { ...renderCloudDoc(inspection.cloud!, { timeZone: this.config.timeZone, asset }), inspection }
   }
 
-  /** 自由排版模式的完整网页，素材都写在里面 */
-  async freePage(doc: Doc, opts: { draft?: boolean; extraHead?: string; mermaid?: string } = {}): Promise<string> {
+  /** 飞书文档模式的正文。inline 时素材直接写进网页，可以离线打开 */
+  async article(doc: Doc, opts: { inline?: boolean } = {}): Promise<Rendered & { inspection: Inspection }> {
+    const inspection = this.inspect(doc.html)
+    const data = opts.inline ? await this.dataUrls(doc.id) : undefined
+    return { ...renderCloudDoc(inspection.cloud!, this.renderOptions(doc, data)), inspection }
+  }
+
+  /** 自由排版模式的完整网页，素材都写在里面。edit 时给可以改的文字加上编号 */
+  async freePage(doc: Doc, opts: { edit?: boolean; extraHead?: string; mermaid?: string } = {}): Promise<string> {
     const data = await this.dataUrls(doc.id)
-    const html = this.htmlOf(doc, Boolean(opts.draft))
-    return assembleFree(readSource(html), (ref) => data.get(ref), (opts.extraHead ?? '') + (needsMermaid(html) ? (opts.mermaid ?? '') : ''))
+    const source = readSource(doc.html)
+    return assembleFree(opts.edit ? markRegions(source) : source, (ref) => data.get(ref), (opts.extraHead ?? '') + (needsMermaid(doc.html) ? (opts.mermaid ?? '') : ''))
+  }
+
+  /** 导出 Markdown 用的内容。自由排版先按规则换成飞书文档的结构 */
+  cloudOf(doc: Doc): CloudDoc {
+    const source = readSource(doc.html)
+    return parseCloudDoc(doc.mode === 'free' ? readSource(toFeishu(source, '').html) : source, this.config.timeZone)
+  }
+
+  /** 文档里引用的本地文件。没有上传或者太大时返回空 */
+  async readAsset(doc: Doc, ref: string): Promise<Buffer | undefined> {
+    const asset = this.store.assets(doc.id).find((a) => a.ref === ref)
+    return asset && asset.size <= MAX_IMAGE_BYTES ? readFile(join(this.assetDir(doc.id), asset.file)) : undefined
   }
 
   // ───────────────────────── 转成飞书文档 ─────────────────────────
@@ -285,7 +332,7 @@ export class Library {
     }
     const have = new Set(this.store.assets(doc.id).map((a) => a.ref))
     const missing = files.filter((f) => !have.has(f))
-    if (missing.length) throw new ApiError(409, 'MISSING_FILES', `还有文件没有上传：${missing.slice(0, 5).join('、')}`, '在编辑页上传，或用 aipage push 重新提交')
+    if (missing.length) throw new ApiError(409, 'MISSING_FILES', `还有文件没有上传：${missing.slice(0, 5).join('、')}`, '在编辑模式下点图片或附件的位置上传，或用 aipage push 重新提交')
     const folder = options.folder ? parseFolderLink(options.folder) : undefined
     if (folder === null) throw new ApiError(400, 'INVALID_ARGUMENT', '这不是飞书文件夹的链接', '在飞书云空间打开文件夹，复制地址栏里的链接')
     if (!viewer.user) throw this.loginRequired()

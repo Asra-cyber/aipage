@@ -3,14 +3,18 @@ import type { Auth, Viewer } from './auth.ts'
 import { type Config, isConfigured } from './config.ts'
 import type { Doc, Settings, Store } from './db.ts'
 import { ApiError } from './errors.ts'
-import { exportHtml } from './export.ts'
-import { fromMarkdown, type MarkdownDoc, toMarkdown } from './format/markdown.ts'
+import { exportHtml, exportMarkdown, fileTitle, tocNav } from './export.ts'
+import type { EditNode } from './format/editable.ts'
+import { LANGUAGES } from './format/languages.ts'
+import { languageId } from './format/names.ts'
 import { PALETTES } from './format/palettes.ts'
+import { highlight } from './format/render.ts'
 import type { Mode } from './format/source.ts'
 import type { Problem } from './format/types.ts'
+import type { FreeChanges } from './free/edit.ts'
 import { STYLES, styleCss, TEMPLATES, templateSource } from './free/presets.ts'
 import { guide } from './guide.ts'
-import type { Inspection, Library } from './library.ts'
+import type { Edit, Inspection, Library } from './library.ts'
 
 export type Env = { Variables: { viewer: Viewer } }
 
@@ -81,17 +85,6 @@ export function privateApi(config: Config, store: Store, library: Library) {
     if (typeof html !== 'string' || !html.trim()) throw new ApiError(400, 'INVALID_ARGUMENT', '缺少 HTML 内容')
     return { html, rest }
   }
-  /** 网页上用 Markdown 编辑时，edit 是改过的标题和正文，html 是改之前的原文 */
-  const edited = async (body: Promise<unknown>) => {
-    const { html, rest } = await htmlFrom(body)
-    const { title, markdown, parts } = (rest.edit ?? {}) as Partial<MarkdownDoc>
-    if (typeof markdown !== 'string') return { html, lines: undefined }
-    if (typeof title !== 'string' || !Array.isArray(parts) || !parts.every((p) => typeof p === 'string')) throw new ApiError(400, 'INVALID_ARGUMENT', 'edit 需要 title、markdown 和 parts')
-    return fromMarkdown(html, { title, markdown, parts })
-  }
-  /** 问题的行号换算成 Markdown 的行号；标题等不在正文里的问题没有行号 */
-  const located = (problems: Problem[], lines: number[] | undefined) =>
-    lines ? problems.map((p) => ({ ...p, lines: [...new Set(p.lines.map((n) => lines[n - 1] ?? 0).filter(Boolean))] })) : problems
   /** files 里带上已有文件的摘要，命令行据此只上传新增和改过的 */
   const saved = (doc: Doc, inspection: Inspection) => {
     const have = new Map(store.assets(doc.id).map((a) => [a.ref, a.file.split('.')[0]]))
@@ -145,8 +138,6 @@ export function privateApi(config: Config, store: Store, library: Library) {
     return c.json({ title, mode, ...(mode === 'free' ? { style } : { palette: style }), ...verdict(problems), files })
   })
 
-  api.post('/markdown', async (c) => c.json(toMarkdown((await htmlFrom(c.req.json())).html)))
-
   // ── 文档 ──
 
   api.get('/documents', (c) => {
@@ -173,9 +164,9 @@ export function privateApi(config: Config, store: Store, library: Library) {
   })
 
   api.put('/documents/:id', async (c) => {
-    const { html, lines } = await edited(c.req.json())
+    const { html } = await htmlFrom(c.req.json())
     const { doc, inspection } = await library.save(c.get('viewer'), html, { id: c.req.param('id') })
-    return c.json({ ...saved(doc, inspection), ...(lines ? { html } : {}) })
+    return c.json(saved(doc, inspection))
   })
 
   api.put('/documents/:id/palette', async (c) => {
@@ -198,13 +189,43 @@ export function privateApi(config: Config, store: Store, library: Library) {
     return c.json({ ...summary(doc, config.baseUrl), lost })
   })
 
-  /** 编辑器边写边预览用，不影响已保存的内容 */
-  api.put('/documents/:id/draft', async (c) => {
-    const { html, lines } = await edited(c.req.json())
+  // ── 在网页上编辑 ──
+
+  /** 编辑器需要跟着变的部分：目录、问题和字数 */
+  const around = (doc: Doc, inspection: Inspection) => ({
+    ...summary(doc, config.baseUrl), problems: library.locate(inspection), toc: inspection.toc, toc_html: tocNav(inspection.toc)?.value ?? '',
+  })
+
+  api.get('/documents/:id/content', (c) => {
     const doc = find(c.get('viewer'), c.req.param('id'))
-    const inspection = library.setDraft(doc, html)
-    const have = new Set(store.assets(doc.id).map((a) => a.ref))
-    return c.json({ title: inspection.title, mode: inspection.mode, ...verdict(located(inspection.problems, lines)), ...(lines ? { html } : {}), missing: inspection.files.filter((f) => !have.has(f)) })
+    if (doc.mode === 'free') return c.json({ ...summary(doc, config.baseUrl), html: doc.html })
+    const { inspection, ...rest } = library.editable(doc)
+    return c.json({ ...around(doc, inspection), ...rest })
+  })
+
+  /** 自动保存。base 是上一次拿到的 updated_at，用来发现别处的修改 */
+  api.put('/documents/:id/content', async (c) => {
+    const body = await c.req.json<Record<string, unknown>>()
+    const { title, content, html, changes } = body
+    const base = Date.parse(String(body.base))
+    if (Number.isNaN(base)) throw new ApiError(400, 'INVALID_ARGUMENT', '缺少 base', '传上一次拿到的 updated_at')
+    let edit: Edit
+    if (Array.isArray(content) && typeof title === 'string') edit = { title, content: content as EditNode[] }
+    else if (typeof html === 'string' && changes && typeof changes === 'object') edit = { html, changes: changes as FreeChanges, title: typeof title === 'string' ? title : undefined }
+    else throw new ApiError(400, 'INVALID_ARGUMENT', '需要 title 和 content，或者 html 和 changes')
+    const { doc, inspection } = await library.saveEdit(c.get('viewer'), find(c.get('viewer'), c.req.param('id')), edit, { base, force: body.force === true, done: body.done === true })
+    return c.json(around(doc, inspection))
+  })
+
+  /** 把一小段 HTML 换成编辑器里的内容 */
+  api.post('/documents/:id/fragment', async (c) => {
+    const { html } = await htmlFrom(c.req.json())
+    return c.json({ content: library.fragment(find(c.get('viewer'), c.req.param('id')), html) })
+  })
+
+  api.post('/highlight', async (c) => {
+    const { text, language } = await c.req.json<{ text?: string; language?: string }>()
+    return c.json({ html: highlight(String(text ?? ''), LANGUAGES[languageId(String(language ?? '')) ?? 1]?.[1]) })
   })
 
   api.delete('/documents/:id', async (c) => {
@@ -219,10 +240,12 @@ export function privateApi(config: Config, store: Store, library: Library) {
 
   api.get('/documents/:id/export', async (c) => {
     const doc = find(c.get('viewer'), c.req.param('id'))
-    const name = `${doc.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80)}.html`
-    return c.body(await exportHtml(library, doc), 200, {
-      'content-type': 'text/html; charset=utf-8',
-      'content-disposition': `attachment; filename="document.html"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    const format = c.req.query('format') || 'html'
+    if (format !== 'html' && format !== 'md') throw new ApiError(400, 'INVALID_ARGUMENT', `不能导出成「${format}」`, '可选 html、md')
+    const { name, type, body } = format === 'md' ? await exportMarkdown(library, doc, config.timeZone) : { name: `${fileTitle(doc)}.html`, type: 'text/html; charset=utf-8', body: await exportHtml(library, doc) }
+    return c.body(body as string | Uint8Array<ArrayBuffer>, 200, {
+      'content-type': type,
+      'content-disposition': `attachment; filename="document.${name.split('.').pop()}"; filename*=UTF-8''${encodeURIComponent(name)}`,
     })
   })
 
