@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.0](https://github.com/Asra-cyber/aipage/compare/v1.2.0...v1.3.0) (2026-12-24)
+
+
+### 新功能
+
+* 文档可以在飞书文档和自由排版之间随时切换 ([5f1b782](https://github.com/Asra-cyber/aipage/commit/5f1b782e970cbf37b8dd6f667d0bf1fb8c017b20))
+* 目录可以收起、逐章展开，不再显示滚动条；标题可以收起一节；正文加宽 ([7545fbc](https://github.com/Asra-cyber/aipage/commit/7545fbc6b253eca132d1c7e22c9ca919669b53bc))
+
+
+### 修复
+
+* 分两步登录时，登录代码偶尔以 - 开头导致命令行登录失败 ([a6dde09](https://github.com/Asra-cyber/aipage/commit/a6dde09be15febf2abbceccbb966a4b19ee4ae74))
+* 命令行连接服务器时，分两步登录的提示命令没有带上服务器地址 ([f79209e](https://github.com/Asra-cyber/aipage/commit/f79209ef35b549abc1907588d9398f3eb7eb8be6))
+
 ## [1.2.0](https://github.com/Asra-cyber/aipage/compare/v1.1.1...v1.2.0) (2026-12-24)
 
 
