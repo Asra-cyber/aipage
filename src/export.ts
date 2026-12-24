@@ -23,12 +23,24 @@ export const CLI_PACKAGE = join(ROOT, 'dist/aipage-cli.tgz')
 
 export const articleHeader = (title: string, meta?: Raw): Raw => html`<header class="article-header"><h1>${title}</h1>${meta}</header>`
 
-/** 目录只取最靠前的三级标题，缩进按实际出现的最高级别计算 */
-export function tocNav(toc: TocItem[]): Raw | null {
+/** 目录只取最靠前的三级标题，缩进按实际出现的最高级别计算。mini 时收成一列细线，鼠标移上去才展开 */
+export function tocNav(toc: TocItem[], mini = false): Raw | null {
   if (toc.length < 2) return null
   const top = Math.min(...toc.map((t) => t.level))
   const items = toc.filter((t) => t.level < top + 3)
-  return html`<nav class="toc" aria-label="目录"><p>目录</p><ul>${items.map((t) => html`<li class="toc-${t.level - top + 1}"><a href="#${t.id}">${t.text}</a></li>`)}</ul></nav>`
+  const list = (from: number, to: number): Raw => {
+    const rows: Raw[] = []
+    for (let i = from; i < to; ) {
+      const t = items[i]!
+      let end = i + 1
+      while (end < to && items[end]!.level > t.level) end++
+      const inner = end > i + 1
+      rows.push(html`<li class="toc-${t.level - top + 1}">${inner && html`<button type="button" class="toc-fold" aria-expanded="true" aria-label="展开或收起：${t.text}"></button>`}<a href="#${t.id}" title="${t.text}">${t.text}</a>${inner && list(i + 1, end)}</li>`)
+      i = end
+    }
+    return html`<ul>${rows}</ul>`
+  }
+  return html`<nav class="toc${mini && ' is-mini'}" aria-label="目录"><div class="toc-panel"><p>目录<button type="button" class="toc-toggle" aria-label="${mini ? '固定目录' : '收起目录'}" title="${mini ? '固定目录' : '收起目录'}">${raw('<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.500h14v11H3zM12.500 4.500v11M6 8l2 2-2 2"/></svg>')}</button></p><div class="toc-list">${list(0, items.length)}</div></div></nav>`
 }
 
 export function standalonePage(title: string, article: Pick<Rendered, 'cover' | 'html'>, toc: TocItem[], head: Raw, theme = ''): string {

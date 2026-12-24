@@ -68,40 +68,131 @@
     dialog.showModal()
   }
 
-  const links = new Map(
-    [...document.querySelectorAll('.toc a')].map((a) => [decodeURIComponent(a.hash.slice(1)), a]),
-  )
-  const heads = [...links.keys()].map((id) => document.getElementById(id)).filter(Boolean)
-  if (heads.length) {
-    let current
-    const update = () => {
-      let head = heads[0]
-      for (const h of heads) if (h.getBoundingClientRect().top < 120) head = h
-      if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) head = heads.at(-1)
-      if (head === current) return
-      links.get(current?.id)?.removeAttribute('aria-current')
-      current = head
-      const link = links.get(head.id)
-      link.setAttribute('aria-current', 'true')
-      const nav = link.closest('.toc')
-      const offset = link.offsetTop - nav.offsetTop
-      if (offset < nav.scrollTop || offset > nav.scrollTop + nav.clientHeight - 40) nav.scrollTop = offset - nav.clientHeight / 2
+  // ── 收起一节：隐藏标题后面的内容，直到下一个同级或更高的标题 ──
+  const levelOf = (el) => Number((el.matches('details') ? el.querySelector(':scope > summary > .hd') : el)?.className.match?.(/\bhd-(\d)/)?.[1] ?? 0)
+  function layoutFolds(parent) {
+    let folded = 0
+    for (const el of parent.children) {
+      const level = levelOf(el)
+      if (level && level <= folded) folded = 0
+      el.classList.toggle('in-fold', folded > 0)
+      if (!folded && level && el.classList.contains('is-folded')) folded = level
     }
-    addEventListener('scroll', update, { passive: true })
-    update()
+  }
+  function setFold(hd, fold) {
+    hd.classList.toggle('is-folded', fold)
+    hd.querySelector('.hd-fold').setAttribute('aria-expanded', String(!fold))
+    layoutFolds(hd.parentElement)
+  }
+  for (const hd of document.querySelectorAll('.article > .hd, .article .nest > .hd')) {
+    const next = hd.nextElementSibling
+    if (!next || next.matches('.pager') || (levelOf(next) && levelOf(next) <= levelOf(hd))) continue
+    const button = Object.assign(document.createElement('button'), { type: 'button', className: 'hd-fold', title: '收起或展开这一节' })
+    button.setAttribute('aria-expanded', 'true')
+    button.setAttribute('aria-label', `收起或展开：${hd.textContent}`)
+    button.addEventListener('click', () => setFold(hd, !hd.classList.contains('is-folded')))
+    hd.prepend(button)
   }
 
-  // 跳转到折叠内容里的锚点时，先把它展开
-  const reveal = () => {
-    const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)))
-    if (!target) return
+  /** 目标在收起的内容里时，先逐层展开。返回有没有展开过 */
+  function reveal(target) {
     let opened = false
-    for (let d = target.closest('details'); d; d = d.parentElement.closest('details')) if (!d.open) opened = d.open = true
-    if (opened) target.scrollIntoView()
+    for (let el = target; el && !el.matches('.article'); el = el.parentElement) {
+      if (el.matches('details') && !el.open && el !== target) opened = el.open = true
+      while (el.classList.contains('in-fold')) {
+        let hd = el.previousElementSibling
+        while (!hd.classList.contains('is-folded') || hd.classList.contains('in-fold')) hd = hd.previousElementSibling
+        setFold(hd, false)
+        opened = true
+      }
+    }
+    return opened
   }
-  addEventListener('hashchange', reveal)
-  reveal()
-  addEventListener('beforeprint', () => document.querySelectorAll('.article details').forEach((d) => (d.open = true)))
+  const targetOf = (hash) => hash && document.getElementById(decodeURIComponent(hash.slice(1)))
+  const revealHash = () => {
+    const target = targetOf(location.hash)
+    if (target && reveal(target)) target.scrollIntoView()
+  }
+  addEventListener('hashchange', revealHash)
+  // 地址没有变时不会触发 hashchange，例如收起后再点同一条目录
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('a[href^="#"]')?.hash === location.hash) revealHash()
+  })
+  revealHash()
+  addEventListener('beforeprint', () => {
+    for (const d of document.querySelectorAll('.article details')) d.open = true
+    for (const hd of document.querySelectorAll('.is-folded')) setFold(hd, false)
+  })
+
+  // ── 目录 ──
+  const toc = document.querySelector('.toc')
+  if (toc) {
+    const list = toc.querySelector('.toc-list')
+    const toggle = toc.querySelector('.toc-toggle')
+    const links = new Map([...toc.querySelectorAll('a')].map((a) => [targetOf(a.hash), a]))
+    const heads = [...links.keys()].filter(Boolean)
+    const branches = [...toc.querySelectorAll('.toc-fold')]
+    /** 用户自己展开或收起过的章节，不再自动变化 */
+    const chosen = new Map()
+    let current
+
+    /** 放得下就全部展开，放不下只展开正在读的那一章 */
+    function layoutBranches() {
+      const roomy = links.size * 31 < innerHeight - 170
+      for (const button of branches) button.setAttribute('aria-expanded', String(chosen.get(button) ?? (roomy || button.parentElement.contains(links.get(current)))))
+    }
+    function follow() {
+      // 收起的内容没有位置，跳过
+      const shown = heads.filter((h) => h.getClientRects().length)
+      let head = shown[0]
+      for (const h of shown) if (h.getBoundingClientRect().top < 120) head = h
+      if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) head = shown.at(-1)
+      if (!head || head === current) return
+      links.get(current)?.removeAttribute('aria-current')
+      current = head
+      const link = links.get(head)
+      link.setAttribute('aria-current', 'true')
+      layoutBranches()
+      const [box, at] = [list.getBoundingClientRect(), link.getBoundingClientRect()]
+      if (at.top < box.top || at.bottom > box.bottom - 40) list.scrollTop += at.top - box.top - box.height / 2
+    }
+    for (const button of branches) {
+      button.addEventListener('click', () => {
+        chosen.set(button, button.getAttribute('aria-expanded') !== 'true')
+        layoutBranches()
+      })
+    }
+
+    // 默认按宽度决定是否收起；用户选过之后听用户的，除非实在放不下
+    let choice = document.cookie.match(/(?:^|; )toc=(open|closed)/)?.[1]
+    function layoutToc() {
+      const width = toc.parentElement.clientWidth
+      const mini = width < 900 || (choice ? choice === 'closed' : width < 1080)
+      toc.classList.toggle('is-mini', mini)
+      toggle.hidden = width < 900
+      const label = mini ? '固定目录' : '收起目录'
+      toggle.title = label
+      toggle.setAttribute('aria-label', label)
+    }
+    toggle.addEventListener('click', () => {
+      choice = toc.classList.contains('is-mini') ? 'open' : 'closed'
+      document.cookie = `toc=${choice}; path=/; max-age=31536000; samesite=lax`
+      toggle.blur()
+      toc.classList.remove('is-peek')
+      layoutToc()
+    })
+    // 收起时鼠标移上去临时展开。用类而不是 :hover，点收起后才不会因为鼠标还在上面又弹出来
+    toc.addEventListener('mouseenter', () => toc.classList.add('is-peek'))
+    toc.addEventListener('mouseleave', () => toc.classList.remove('is-peek'))
+    toc.addEventListener('focusin', (e) => e.target.matches(':focus-visible') && toc.classList.add('is-peek'))
+    toc.addEventListener('focusout', (e) => toc.contains(e.relatedTarget) || toc.classList.remove('is-peek'))
+    new ResizeObserver(layoutToc).observe(toc.parentElement)
+    layoutToc()
+    addEventListener('scroll', follow, { passive: true })
+    addEventListener('resize', layoutBranches)
+    layoutBranches()
+    follow()
+  }
 
   if (window.mermaid) {
     const dark = getComputedStyle(document.documentElement).colorScheme.includes('dark')

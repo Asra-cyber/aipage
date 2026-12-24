@@ -34,7 +34,7 @@ body {
 :is(.callout, .block-bg).bg-11 { background: var(--block-11); } :is(.callout, .block-bg).bg-12 { background: var(--block-12); } :is(.callout, .block-bg).bg-13 { background: var(--block-13); } :is(.callout, .block-bg).bg-14 { background: var(--block-14); } :is(.callout, .block-bg).bg-15 { background: var(--block-15); }
 
 /* ── 版心与标题 ── */
-.article { max-width: 820px; margin: 0 auto; overflow-wrap: break-word; }
+.article { max-width: 920px; margin: 0 auto; overflow-wrap: break-word; }
 .article-header { margin-bottom: 24px; }
 .article-header h1, .hd-1, .hd-2 { color: var(--title); }
 .article-header h1 { margin: 0; font-size: clamp(28px, 4.4vw, 34px); line-height: 1.35; font-weight: 700; }
@@ -94,7 +94,7 @@ body {
 .table-scroll { overflow-x: auto; }
 .article table { border-collapse: collapse; font-size: 15px; line-height: 1.65; }
 .doc-table { table-layout: fixed; }
-@media (min-width: 861px) { .doc-table.is-fit { max-width: 100%; } }
+@media (min-width: 861px) { .doc-table.is-fit { max-width: 100%; } .doc-table.is-full { min-width: 100%; } }
 .article th, .article td { border: 1px solid var(--line); padding: 8px 12px; vertical-align: top; text-align: left; }
 .article th { background: var(--fill); font-weight: 600; }
 .article td > p, .article th > p { margin-bottom: 6px; }
@@ -174,13 +174,44 @@ body {
 .link-card span { color: var(--ink-2); }
 
 /* ── 目录 ── */
-.toc { font-size: 14px; line-height: 1.5; }
-.toc p { margin: 0 0 8px; padding-left: 12px; color: var(--ink-2); font-weight: 600; }
-.toc ul { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--line); }
-.toc a { display: block; margin-left: -1px; padding: 4px 8px 4px 12px; border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; }
-.toc-2 a { padding-left: 26px; } .toc-3 a { padding-left: 40px; }
-.toc a:hover { color: var(--ink); }
-.toc a[aria-current] { border-left-color: var(--spark); color: var(--accent); }
+.toc { flex: 0 0 clamp(248px, 19vw, 330px); min-width: 0; position: sticky; top: 40px; z-index: 3; align-self: flex-start; font-size: 14px; line-height: 21px; }
+.toc p { display: flex; align-items: center; justify-content: space-between; margin: 0 0 4px; padding: 0 4px 0 22px; font-weight: 600; }
+.toc-toggle { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--ink-3); cursor: pointer; }
+.toc-toggle:hover { background: var(--fill); color: var(--ink); }
+/* 不显示滚动条，下边缘渐隐表示还有内容 */
+.toc-list { max-height: calc(100dvh - 150px); padding-bottom: 28px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
+.toc-list::-webkit-scrollbar { display: none; }
+.toc ul { list-style: none; margin: 0; padding: 0; }
+.toc li { position: relative; }
+.toc a { display: block; padding: 5px 8px 5px 22px; border-radius: 5px; color: var(--ink-2); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toc-2 > a { padding-left: 38px; } .toc-3 > a { padding-left: 54px; }
+.toc a:hover { background: var(--fill); color: var(--ink); }
+.toc a[aria-current] { color: var(--accent); font-weight: 600; }
+.toc-fold { position: absolute; top: 0; left: 0; width: 22px; height: 31px; padding: 0; border: 0; background: none; cursor: pointer; }
+.toc-2 > .toc-fold { left: 16px; }
+.toc-fold::before, .hd-fold::before { content: ""; position: absolute; top: 50%; left: 50%; margin: -4px 0 0 -2px; border: 4px solid transparent; border-left: 5px solid var(--ink-3); border-right: 0; transition: rotate 0.15s; }
+.toc-fold[aria-expanded="true"]::before, .hd-fold[aria-expanded="true"]::before { rotate: 90deg; }
+.toc-fold:hover::before, .hd-fold:hover::before { border-left-color: var(--ink); }
+.toc-fold[aria-expanded="false"] ~ ul { display: none; }
+
+/* 收起后是一列细线，长短表示层级 */
+.toc.is-mini { flex-basis: 30px; height: 0; }
+.is-mini .toc-panel { position: absolute; top: 0; right: 0; }
+.is-mini:not(.is-peek) :is(p, .toc-fold) { display: none; }
+.is-mini:not(.is-peek) .toc-list { padding: 6px 4px; mask-image: none; }
+.is-mini:not(.is-peek) a { width: 18px; height: 2px; margin: 0 0 11px auto; padding: 0; border-radius: 1px; background: var(--edge-7); font-size: 0; }
+.is-mini:not(.is-peek) .toc-2 > a { width: 12px; } .is-mini:not(.is-peek) .toc-3 > a { width: 7px; }
+.is-mini:not(.is-peek) a[aria-current] { background: var(--accent); }
+.is-mini.is-peek .toc-panel { width: 286px; margin: -12px -8px 0 0; padding: 12px 10px 0; border-radius: 8px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 16px 44px -8px rgb(0 0 0 / 0.24); }
+
+/* ── 收起一节 ── */
+.hd { position: relative; }
+.hd-fold { position: absolute; top: 0; left: -24px; width: 24px; height: 1.45em; padding: 0; border: 0; background: none; cursor: pointer; opacity: 0; transition: opacity 0.15s; }
+.hd-fold::before { margin: -5px 0 0 -3px; border-width: 5px 0 5px 6px; }
+.hd:hover > .hd-fold, .hd-fold:focus-visible, .is-folded > .hd-fold { opacity: 1; }
+.is-folded::after { content: "…"; margin-left: 8px; color: var(--ink-3); font-weight: 400; }
+.article .in-fold { display: none; }
+@media (hover: none) { .hd-fold { left: -19px; width: 19px; opacity: 0.6; } }
 
 /* ── 看大图 ── */
 .lightbox { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: light-dark(rgb(24 32 34 / 0.88), rgb(4 6 7 / 0.9)); overflow: auto; }
@@ -191,11 +222,10 @@ body {
 .lightbox button { position: fixed; top: 16px; right: 16px; padding: 6px 14px; border: 0; border-radius: 6px; background: #fff; color: #1d2527; font: 14px/1.5 var(--sans); cursor: pointer; }
 
 /* ── 离线网页 ── */
-.standalone { display: flex; justify-content: center; gap: 48px; padding: 56px 24px 96px; }
-.standalone main { flex: 0 1 820px; min-width: 0; }
-.standalone .toc { flex: 0 0 220px; position: sticky; top: 56px; align-self: flex-start; max-height: calc(100dvh - 112px); overflow-y: auto; }
+.standalone { display: flex; gap: 40px; padding: 56px 24px 96px 40px; }
+.standalone main { flex: 0 1 920px; min-width: 0; margin-inline: auto; }
 
-@media (max-width: 1080px) { .standalone .toc { display: none; } }
+@media (max-width: 860px) { .toc { display: none; } .standalone { padding-inline: 24px; } }
 @media (max-width: 640px) {
   .standalone { padding: 28px 18px 64px; }
   .grid { flex-direction: column; gap: 14px; }
@@ -203,7 +233,7 @@ body {
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; scroll-behavior: auto !important; } }
 @media print {
-  .toc, .code button { display: none; }
+  .toc, .hd-fold, .code button { display: none; }
   .code, .callout, .image, tr { break-inside: avoid; }
   .table-scroll, .data-table .table-scroll { overflow: visible; max-height: none; }
 }

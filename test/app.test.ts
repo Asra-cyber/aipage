@@ -381,3 +381,16 @@ describe('接口限流', () => {
     }
   })
 })
+
+describe('目录', () => {
+  it('按层级嵌套，有下级的可以展开；收起后刷新仍然收起', () => using(async (t) => {
+    const { json: doc } = await t.api('POST', '/documents', { html: page('<h1 id="a">一</h1><h2 id="b">一之一</h2><h3 id="c">细节</h3><h1 id="d">二 &lt;b&gt;</h1>') })
+    const nav = async () => (await (await t.request(`/d/${doc.id}/`)).text()).match(/<nav class="toc[\s\S]*?<\/nav>/)![0]
+    const open = await nav()
+    assert.match(open, /^<nav class="toc" /)
+    assert.match(open, /<li class="toc-1"><button[^>]*class="toc-fold"[^>]*><\/button><a href="#a" title="一">一<\/a><ul><li class="toc-2"><button[^>]*><\/button><a href="#b"[^>]*>一之一<\/a><ul><li class="toc-3"><a href="#c"/)
+    assert.match(open, /<\/ul><\/li><li class="toc-1"><a href="#d" title="二 &lt;b&gt;">/)
+    t.jar.set('toc', 'closed')
+    assert.match(await nav(), /^<nav class="toc is-mini"/)
+  }))
+})

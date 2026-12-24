@@ -219,8 +219,8 @@ progress::-webkit-progress-bar { background: var(--ui-line); } progress::-webkit
 .reader-title { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0; transition: opacity 0.2s; }
 .reader-actions { display: flex; align-items: center; gap: 4px; } .reader-actions .button { margin-left: 10px; height: 38px; }
 .bar-button { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 10px; border: 0; border-radius: 3px; background: none; color: inherit; font-size: 15px; text-decoration: none; white-space: nowrap; cursor: pointer; } .bar-button:hover { background: var(--ui-ground); }
-.reader-columns { display: flex; justify-content: center; gap: 56px; padding: 34px 32px 110px; } .reader-article { flex: 0 1 820px; min-width: 0; }
-.reader-columns .toc { flex: 0 0 200px; position: sticky; top: 96px; align-self: flex-start; max-height: calc(100dvh - 130px); overflow-y: auto; }
+.reader-columns { display: flex; gap: 40px; padding: 34px 24px 110px 40px; } .reader-article { flex: 0 1 920px; min-width: 0; margin-inline: auto; }
+.reader-columns .toc { top: 82px; } .reader-columns .toc-list { max-height: calc(100dvh - 132px); }
 .pager { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 72px; padding-top: 26px; border-top: 1px solid var(--ui-line); }
 .pager a { color: var(--ui-ink); font: 900 19px/1.5 var(--song); text-decoration: none; overflow-wrap: anywhere; } .pager a:hover { color: var(--vermilion); } .pager small { display: block; color: var(--ui-soft); font: 14px var(--sans); } .pager-next { grid-column: 2; text-align: right; }
 .reader-article .alert a { color: inherit; }
@@ -272,7 +272,7 @@ body.editor { display: flex; flex-direction: column; height: 100dvh; }
 .problem.is-error span::before { content: "需修改　"; color: #ff8a70; font-weight: 700; } .problem.is-warning { color: #a8a7a1; }
 .editor-preview { width: 100%; height: 100%; border: 0; background: var(--paper); } .editor-tabs { display: none; }
 
-@media (max-width: 1240px) { .reader-columns .toc { display: none; } .field { --picker: 372px; } .field-link { font-size: 14px; } .field-actions { gap: 18px; }  }
+@media (max-width: 1240px) { .field { --picker: 372px; } .field-link { font-size: 14px; } .field-actions { gap: 18px; }  }
 @media (max-width: 1000px) {
   .site-header { gap: 26px; } .site-nav { gap: 22px; }
   /* 窄屏上下排列，选中的一块展开 */

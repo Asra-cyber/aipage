@@ -94,6 +94,8 @@ const DOC_KINDS: Record<number, string> = { 1: '文档', 3: '表格', 8: '多维
 
 /** 列宽之和比正文略宽的表格收进版心，明显更宽的才横向滚动 */
 const FIT_WIDTH = 920
+/** 列宽之和接近飞书正文的 820，说明表格本来就占满整行 */
+const FULL_WIDTH = 780
 
 class Renderer {
   readonly features = new Set<Feature>()
@@ -231,7 +233,7 @@ class Renderer {
     })
     const total = p.column_width.reduce((a, w) => a + w, 0)
     return (
-      `<div class="table-scroll" tabindex="0"><table${classAttr('doc-table', total <= FIT_WIDTH && 'is-fit')} style="width:${total}px"><colgroup>` +
+      `<div class="table-scroll" tabindex="0"><table${classAttr('doc-table', total <= FIT_WIDTH && 'is-fit', total >= FULL_WIDTH && total <= FIT_WIDTH && 'is-full')} style="width:${total}px"><colgroup>` +
       `${p.column_width.map((w) => `<col style="width:${((w / total) * 100).toFixed(2)}%">`).join('')}</colgroup><tbody>${rows.join('')}</tbody></table></div>`
     )
   }

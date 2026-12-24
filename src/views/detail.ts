@@ -15,6 +15,7 @@ export interface DetailOptions {
   article?: Rendered & { toc: TocItem[]; problems: Problem[] }
   theme: Theme
   railClosed: boolean
+  tocClosed: boolean
   timeZone: string
 }
 
@@ -62,7 +63,7 @@ ${article && raw('<script src="/static/article.js" defer></script>')}`,
       <article class="article">${raw(article.cover)}${articleHeader(doc.title, html`<p class="article-meta">${formatWhen(doc.updated_at, opts.timeZone)} 修改，共 ${doc.word_count.toLocaleString('zh-CN')} 字</p>`)}${raw(article.html)}</article>
       <nav class="pager" aria-label="切换文档">${pagerLink(docs[at - 1], '上一篇', 'prev')}${pagerLink(docs[at + 1], '下一篇', 'next')}</nav>
     </main>
-    ${tocNav(article.toc)}
+    ${tocNav(article.toc, opts.tocClosed)}
   </div>`
     : html`<iframe class="free-frame" src="/d/${doc.id}/raw" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>`}
 </div>

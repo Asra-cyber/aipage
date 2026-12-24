@@ -285,7 +285,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     const article = doc.mode === 'feishu' ? await library.article(doc) : undefined
     return c.html(
       detailPage({
-        viewer, doc, docs: store.docs(viewer.owner), theme: themeOf(c), railClosed: getCookie(c, 'rail') === 'closed', timeZone: config.timeZone,
+        viewer, doc, docs: store.docs(viewer.owner), theme: themeOf(c), railClosed: getCookie(c, 'rail') === 'closed', tocClosed: getCookie(c, 'toc') === 'closed', timeZone: config.timeZone,
         ...(article ? { article: { ...article, toc: article.inspection.toc, problems: article.inspection.problems } } : {}),
       }),
     )
