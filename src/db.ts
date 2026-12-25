@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
 import type { Snapshot } from './feishu/snapshot.ts'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import type { Mode } from './format/source.ts'
+import type { Share } from './sharing.ts'
 
 export interface User {
   open_id: string
@@ -12,6 +14,13 @@ export interface User {
   access_expires_at: number
   refresh_token: string
   refresh_expires_at: number
+}
+
+/** 显示用的姓名和头像。id 是文档归属用的标识 */
+export interface Person {
+  id: string
+  name: string
+  avatar_url: string
 }
 
 export type CloudState = '' | 'publishing' | 'ready' | 'failed'
@@ -30,6 +39,11 @@ export interface Doc {
   word_count: number
   created_at: number
   updated_at: number
+  /** 最后修改的人。空表示所有者 */
+  updated_by: string
+  share: Share
+  /** 分享之后，登录的人可以编辑 */
+  can_edit: boolean
   cloud_id: string
   cloud_url: string
   /** 写完那一刻的飞书文档版本；之后有人在飞书里改过，版本号会变大 */
@@ -60,6 +74,8 @@ export interface Note {
   at: number
   /** 来自飞书文档里的评论 */
   from?: 'feishu'
+  /** 是谁写的。文档作者自己写的不记 */
+  by?: string
 }
 
 export interface Comment {
@@ -81,6 +97,30 @@ export interface Comment {
   origin: { id: string; replies: number } | null
   created_at: number
   updated_at: number
+}
+
+/** 内容是怎么改的：网页上编辑、命令行提交、切换写作方式、恢复旧版本 */
+export type Via = 'web' | 'cli' | 'switch' | 'restore'
+
+/** 修改历史里的一版。连续的网页编辑合成一版 */
+export interface Revision {
+  id: number
+  user: string
+  via: Via
+  title: string
+  mode: Mode
+  word_count: number
+  created_at: number
+  updated_at: number
+  /** 这一版用到的文件。最新的一版为空，文件以 assets 表为准 */
+  assets: Asset[] | null
+}
+
+/** 看过文档的人。user 为空表示没有登录的访客，合在一起计数 */
+export interface Visit {
+  user: string
+  count: number
+  last_at: number
 }
 
 export interface Asset {
@@ -184,7 +224,42 @@ CREATE TABLE IF NOT EXISTS assets (
   height INTEGER NOT NULL,
   PRIMARY KEY (doc_id, ref)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  user TEXT NOT NULL,
+  via TEXT NOT NULL,
+  title TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  word_count INTEGER NOT NULL,
+  html BLOB NOT NULL,
+  assets TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS revisions_by_doc ON revisions (doc_id, id DESC);
+CREATE TABLE IF NOT EXISTS contributors (
+  doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  user TEXT NOT NULL,
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (doc_id, user)
+) STRICT;
+CREATE TABLE IF NOT EXISTS visits (
+  doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  user TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (doc_id, user)
+) STRICT;
 `
+
+/** 后来的版本加的列。旧数据库打开时补上 */
+const ADDED: [table: string, column: string, type: string][] = [
+  ['settings', 'palette', `TEXT NOT NULL DEFAULT ''`],
+  ['documents', 'updated_by', `TEXT NOT NULL DEFAULT ''`],
+  ['documents', 'share', `TEXT NOT NULL DEFAULT 'private'`],
+  ['documents', 'can_edit', 'INTEGER NOT NULL DEFAULT 0'],
+]
 
 export type DocPatch = Partial<Omit<Doc, 'id' | 'owner' | 'created_at'>>
 
@@ -195,8 +270,10 @@ export class Store {
     this.db = new DatabaseSync(file)
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;')
     this.db.exec(SCHEMA)
-    const columns = this.db.prepare('PRAGMA table_info(settings)').all() as { name: string }[]
-    if (!columns.some((c) => c.name === 'palette')) this.db.exec(`ALTER TABLE settings ADD COLUMN palette TEXT NOT NULL DEFAULT ''`)
+    for (const [table, column, type] of ADDED) {
+      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]
+      if (!columns.some((c) => c.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
+    }
   }
 
   // ── 用户 ──
@@ -215,6 +292,16 @@ export class Store {
 
   user(openId: string): User | undefined {
     return this.db.prepare('SELECT * FROM users WHERE open_id = ?').get(openId) as User | undefined
+  }
+
+  /** 登录过的人。同一个人换了应用会有几条，取最近登录的 */
+  person(id: string): Person | undefined {
+    const row = this.db.prepare('SELECT name, avatar_url FROM users WHERE union_id = ? ORDER BY access_expires_at DESC LIMIT 1').get(id) as Omit<Person, 'id'> | undefined
+    return row && { id, ...row }
+  }
+
+  people(): Person[] {
+    return this.db.prepare('SELECT union_id AS id, name, avatar_url FROM users GROUP BY union_id ORDER BY name').all() as unknown as Person[]
   }
 
   /** 本机模式只保留一个飞书账号 */
@@ -255,7 +342,7 @@ export class Store {
     this.db.prepare('INSERT OR REPLACE INTO settings (owner, mode, style, palette) VALUES (?, ?, ?, ?)').run(owner, mode, style, palette)
   }
 
-  // ── 文档。所有读取都带 owner 条件：用户只能看到自己的 ──
+  // ── 文档。列表只有自己的；按 id 读取的 docById 不检查权限，只给 Library.access 和已经检查过的地方用 ──
 
   insertDoc(d: Pick<Doc, 'id' | 'owner' | 'source_key' | 'title' | 'mode' | 'style' | 'html' | 'excerpt' | 'word_count' | 'created_at' | 'updated_at'>) {
     const keys = Object.keys(d)
@@ -265,12 +352,16 @@ export class Store {
   updateDoc(id: string, patch: DocPatch) {
     const entries = Object.entries(patch).filter(([, v]) => v !== undefined)
     if (!entries.length) return
-    const values = entries.map(([, v]) => (typeof v === 'object' ? JSON.stringify(v) : v) as string | number)
+    const values = entries.map(([, v]) => (typeof v === 'object' ? JSON.stringify(v) : typeof v === 'boolean' ? Number(v) : v) as string | number)
     this.db.prepare(`UPDATE documents SET ${entries.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...values, id)
   }
 
   doc(owner: string, id: string): Doc | undefined {
     return parse(this.db.prepare('SELECT * FROM documents WHERE owner = ? AND id = ?').get(owner, id))
+  }
+
+  docById(id: string): Doc | undefined {
+    return parse(this.db.prepare('SELECT * FROM documents WHERE id = ?').get(id))
   }
 
   docByKey(owner: string, key: string): Doc | undefined {
@@ -310,9 +401,9 @@ export class Store {
     return this.db.prepare('SELECT * FROM comments WHERE doc_id = ? ORDER BY created_at, id').all(docId).map(parseComment)
   }
 
-  /** 只能读到自己文档里的评论 */
-  comment(owner: string, id: string): Comment | undefined {
-    const row = this.db.prepare('SELECT c.* FROM comments c JOIN documents d ON d.id = c.doc_id WHERE d.owner = ? AND c.id = ?').get(owner, id)
+  /** 不检查权限，调用方要先确认这个人能打开评论所在的文档 */
+  comment(id: string): Comment | undefined {
+    const row = this.db.prepare('SELECT * FROM comments WHERE id = ?').get(id)
     return row && parseComment(row)
   }
 
@@ -327,6 +418,80 @@ export class Store {
 
   deleteComment(id: string) {
     this.db.prepare('DELETE FROM comments WHERE id = ?').run(id)
+  }
+
+  // ── 修改历史、协作者和访问记录 ──
+
+  latestRevision(docId: string): Revision | undefined {
+    return revisionOf(this.db.prepare(`SELECT ${REVISION} FROM revisions WHERE doc_id = ? ORDER BY id DESC LIMIT 1`).get(docId))
+  }
+
+  revisions(docId: string): Revision[] {
+    return this.db.prepare(`SELECT ${REVISION} FROM revisions WHERE doc_id = ? ORDER BY id DESC`).all(docId).map((row) => revisionOf(row)!)
+  }
+
+  revision(docId: string, id: number): (Revision & { html: string }) | undefined {
+    const row = this.db.prepare(`SELECT ${REVISION}, html FROM revisions WHERE doc_id = ? AND id = ?`).get(docId, id) as { html: Uint8Array } | undefined
+    return row && { ...revisionOf(row)!, html: inflateRawSync(row.html).toString() }
+  }
+
+  addRevision(docId: string, r: Omit<Revision, 'id'> & { html: string }) {
+    this.db
+      .prepare('INSERT INTO revisions (doc_id, user, via, title, mode, word_count, html, assets, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(docId, r.user, r.via, r.title, r.mode, r.word_count, deflateRawSync(r.html), r.assets ? JSON.stringify(r.assets) : '', r.created_at, r.updated_at)
+  }
+
+  /** 连续编辑时更新最新的一版 */
+  extendRevision(id: number, r: Pick<Revision, 'title' | 'mode' | 'word_count' | 'updated_at'> & { html: string }) {
+    this.db.prepare('UPDATE revisions SET title = ?, mode = ?, word_count = ?, html = ?, updated_at = ? WHERE id = ?').run(r.title, r.mode, r.word_count, deflateRawSync(r.html), r.updated_at, id)
+  }
+
+  /** 有了新的一版之后，记下上一版用到的文件 */
+  freezeRevision(id: number, assets: Asset[]) {
+    this.db.prepare('UPDATE revisions SET assets = ? WHERE id = ?').run(JSON.stringify(assets), id)
+  }
+
+  trimRevisions(docId: string, keep: number) {
+    this.db.prepare('DELETE FROM revisions WHERE doc_id = ? AND id NOT IN (SELECT id FROM revisions WHERE doc_id = ? ORDER BY id DESC LIMIT ?)').run(docId, docId, keep)
+  }
+
+  contribute(docId: string, user: string, at: number) {
+    this.db.prepare('INSERT INTO contributors (doc_id, user, last_at) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last_at = excluded.last_at').run(docId, user, at)
+  }
+
+  /** 改过文档的其他人，最早参与的在前 */
+  contributors(docId: string): { user: string; last_at: number }[] {
+    return this.db.prepare('SELECT user, last_at FROM contributors WHERE doc_id = ? ORDER BY rowid').all(docId) as { user: string; last_at: number }[]
+  }
+
+  /** 同一个人在 gap 毫秒内反复打开算一次；没有登录的访客分不清是谁，每次都算 */
+  visit(docId: string, user: string, at: number, gap: number) {
+    const last = this.db.prepare('SELECT last_at FROM visits WHERE doc_id = ? AND user = ?').get(docId, user) as { last_at: number } | undefined
+    const again = user && last && at - last.last_at < gap
+    this.db
+      .prepare('INSERT INTO visits (doc_id, user, count, last_at) VALUES (?, ?, 1, ?) ON CONFLICT DO UPDATE SET count = count + ?, last_at = excluded.last_at')
+      .run(docId, user, at, again ? 0 : 1)
+  }
+
+  visits(docId: string): Visit[] {
+    return this.db.prepare('SELECT user, count, last_at FROM visits WHERE doc_id = ? ORDER BY last_at DESC').all(docId) as unknown as Visit[]
+  }
+
+  /** 把一个人的文档全部转给另一个人，返回转了几篇 */
+  transfer(from: string, to: string): number {
+    this.db.exec('BEGIN')
+    try {
+      // 对方已经提交过同一个文件时，去掉来源标识，之后的提交更新对方原来的那篇
+      this.db.prepare(`UPDATE documents SET source_key = '' WHERE owner = ? AND source_key IN (SELECT source_key FROM documents WHERE owner = ?)`).run(from, to)
+      const { changes } = this.db.prepare('UPDATE documents SET owner = ? WHERE owner = ?').run(to, from)
+      this.db.prepare('UPDATE documents SET updated_by = ? WHERE updated_by = ?').run(to, from)
+      this.db.prepare('UPDATE revisions SET user = ? WHERE user = ?').run(to, from)
+      this.db.exec('COMMIT')
+      return Number(changes)
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
   }
 
   failInterrupted() {
@@ -361,6 +526,13 @@ function parseComment(row: unknown): Comment {
 
 function parse(row: unknown): Doc | undefined {
   if (!row) return undefined
-  const r = row as Omit<Doc, 'cloud_notes'> & { cloud_notes: string }
-  return { ...r, cloud_notes: JSON.parse(r.cloud_notes) }
+  const r = row as Omit<Doc, 'cloud_notes' | 'can_edit'> & { cloud_notes: string; can_edit: number }
+  return { ...r, can_edit: r.can_edit === 1, cloud_notes: JSON.parse(r.cloud_notes) }
+}
+
+const REVISION = 'id, user, via, title, mode, word_count, assets, created_at, updated_at'
+function revisionOf(row: unknown): Revision | undefined {
+  if (!row) return undefined
+  const { assets, ...r } = row as Omit<Revision, 'assets'> & { assets: string }
+  return { ...r, assets: assets ? (JSON.parse(assets) as Asset[]) : null }
 }

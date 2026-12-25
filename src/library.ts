@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Auth, Viewer } from './auth.ts'
+import { type Auth, LOCAL_OWNER, type Viewer } from './auth.ts'
 import { canSetupInBrowser, type Config } from './config.ts'
-import type { Asset, Doc, Store } from './db.ts'
+import type { Asset, Doc, Person, Revision, Store, Via } from './db.ts'
 import { ApiError } from './errors.ts'
 import { FeishuApi } from './feishu/api.ts'
 import { AuthExpiredError, FeishuError } from './feishu/http.ts'
@@ -22,10 +22,12 @@ import { type CloudDoc, type Local, type Problem, type TocItem, Type } from './f
 import { applyChanges, type FreeChanges, markRegions } from './free/edit.ts'
 import { assembleFree, freeText, inspectFree, needsMermaid } from './free/page.ts'
 import { sampleDocs, SAMPLES_DIR, STYLES } from './free/presets.ts'
+import { History } from './history.ts'
 import { randomCode } from './lib/crypto.ts'
 import { extensionOf, mimeOf } from './lib/files.ts'
 import { decodeDataUrl, downloadImage, imageSize, MAX_FILE_BYTES, MAX_IMAGE_BYTES, prepareImage } from './media.ts'
 import { Review, type Spot } from './review/review.ts'
+import { type Role, type Share, withinLimit } from './sharing.ts'
 import { toFeishu } from './switch/to-feishu.ts'
 import { toFree } from './switch/to-free.ts'
 
@@ -46,6 +48,41 @@ export interface Inspection {
 
 /** 在网页上改过的内容。飞书文档提交编辑器里的全部内容，自由排版提交打开时的源码和改过的文字 */
 export type Edit = { title: string; content: EditNode[] } | { title?: string; html: string; changes: FreeChanges }
+
+/** 作者、改过文档的其他人，以及最后修改的人 */
+export interface People {
+  author?: Person
+  others: (Person & { last_at: number })[]
+  last?: Person
+}
+
+export interface Access {
+  doc: Doc
+  role: Role
+  /** 没有登录，或者没能确认身份：公开的文档可以看，不能评论 */
+  guest?: boolean
+}
+
+/** 这么久之内反复打开，访问记录里算一次 */
+const VISIT_GAP = 5 * 60_000
+/** 别人刚改过不久，打开编辑时提醒一下 */
+const RECENT = 3 * 60_000
+/** 刚上传、还没有写进文档的文件，清理时先留着 */
+const FRESH_FILE = 60 * 60_000
+
+export interface SaveOptions {
+  /** 更新这一篇。调用前要先确认有编辑权限 */
+  doc?: Doc
+  /** 来源文件标识，相同时更新自己原来的那篇 */
+  key?: string
+  /** 引用的数据文件的内容，随源码一起送来检查 */
+  data?: Record<string, string>
+  via?: Via
+  /** 编辑过程中不清理文件，删掉的图片还能撤销回来 */
+  keepFiles?: boolean
+  /** 覆盖了别处的修改，修改历史里单独算一版 */
+  split?: boolean
+}
 
 export interface PublishOptions {
   /** 另建一篇，而不是更新之前转换的那篇 */
@@ -79,22 +116,96 @@ export class Library {
   private readonly config: Config
   private readonly store: Store
   private readonly auth: Auth
+  private readonly history: History
 
   constructor(config: Config, store: Store, auth: Auth) {
     this.config = config
     this.store = store
     this.auth = auth
     this.review = new Review(store)
+    this.history = new History(store)
     store.failInterrupted()
   }
 
-  /** 引用的数据文件从这篇文档的素材里读；命令行提交前检查时，随请求一起送来 */
-  inspect(html: string, from: { docId?: string; data?: Record<string, string>; sources?: boolean } = {}): Inspection {
+  // ───────────────────────── 权限 ─────────────────────────
+
+  /** 只有这台电脑能打开，不分人 */
+  get local(): boolean {
+    return this.auth.local
+  }
+
+  shareOf = (doc: Doc): Share => withinLimit(doc.share, this.config.shareLimit)
+
+  isPublic(id: string): boolean {
+    const doc = this.store.docById(id)
+    return Boolean(doc && this.shareOf(doc) === 'public')
+  }
+
+  /**
+   * 这个人能对文档做什么。所有按 id 打开文档的地方都要经过这里。
+   * 没有权限和文档不存在的结果一样，不透露文档是否存在。
+   */
+  async access(viewer: Viewer, id: string): Promise<Access | undefined> {
+    const doc = this.store.docById(id)
+    if (!doc) return undefined
+    if (!viewer.guest && doc.owner === viewer.owner) return { doc, role: 'owner' }
+    const share = this.shareOf(doc)
+    if (share === 'private') return undefined
+    if (viewer.guest) return share === 'public' ? { doc, role: 'reader', guest: true } : undefined
+    try {
+      await this.auth.confirm(viewer)
+    } catch (err) {
+      if (share === 'public') return { doc, role: 'reader', guest: true }
+      throw err
+    }
+    // 向飞书核对可能要一会儿，其间文档可能改过，分享也可能收回了
+    const now = this.store.docById(id)
+    return now && this.shareOf(now) !== 'private' ? { doc: now, role: now.can_edit ? 'editor' : 'reader' } : undefined
+  }
+
+  /** 改分享范围，不算修改内容。收回分享时编辑权限一起收回 */
+  setShare(doc: Doc, share: Share, canEdit: boolean): Doc {
+    if (this.auth.local && share !== 'private') throw new ApiError(409, 'LOCAL_ONLY', '这个服务只有这台电脑能打开，分享给别人也打不开', '部署到服务器后再分享，或者下载成文件发给对方')
+    if (withinLimit(share, this.config.shareLimit) !== share) throw new ApiError(403, 'FORBIDDEN', '管理员没有开放这个分享范围')
+    this.store.updateDoc(doc.id, { share, can_edit: share !== 'private' && canEdit })
+    return this.store.docById(doc.id)!
+  }
+
+  /** 本机使用时作者就是连接的飞书账号，没有连接时为空 */
+  person(id: string): Person | undefined {
+    if (id !== LOCAL_OWNER) return this.store.person(id)
+    const user = this.auth.local ? this.store.onlyUser() : undefined
+    return user && { id, name: user.name, avatar_url: user.avatar_url }
+  }
+
+  /** 没有登录的访客只看得到作者 */
+  people(doc: Doc, viewer: Viewer): People {
+    const author = this.person(doc.owner)
+    if (viewer.guest) return { author, others: [] }
+    const others = this.store.contributors(doc.id).flatMap(({ user, last_at }) => {
+      const person = user === doc.owner ? undefined : this.person(user)
+      return person ? [{ ...person, last_at }] : []
+    })
+    return { author, others, last: this.person(doc.updated_by || doc.owner) }
+  }
+
+  recordVisit(doc: Doc, viewer: Viewer) {
+    if (doc.owner !== viewer.owner) this.store.visit(doc.id, viewer.owner, Date.now(), VISIT_GAP)
+  }
+
+  /** 别人几分钟内还在改这篇文档时，返回他的名字 */
+  recentEditor(doc: Doc, viewer: Viewer): string | undefined {
+    const by = doc.updated_by || doc.owner
+    return by !== viewer.owner && Date.now() - doc.updated_at < RECENT ? this.person(by)?.name : undefined
+  }
+
+  /** 引用的数据文件从这篇文档的素材里读。命令行提交前检查时随请求一起送来；预览旧版本时用 files，是那一版的文件 */
+  inspect(html: string, from: { docId?: string; data?: Record<string, string>; sources?: boolean; files?: Asset[] } = {}): Inspection {
     if (Buffer.byteLength(html) > MAX_HTML_BYTES) throw new ApiError(400, 'INVALID_ARGUMENT', '内容超过 5 MB', '图片和附件放在单独的文件里引用')
     const source = readSource(html)
     const { mode, style } = source
     if (mode === 'free') return { mode, style, ...inspectFree(source), toc: [], text: freeText(source) }
-    const cloud = parseCloudDoc(source, this.config.timeZone, { data: this.dataReader(from.docId, from.data), sources: from.sources })
+    const cloud = parseCloudDoc(source, this.config.timeZone, { data: this.dataReader(from), sources: from.sources })
     const files = [...new Set([cloud.cover, ...[...cloud.blocks.values()].flatMap((b) => [b.local.src ?? '', b.local.data ?? ''])].filter(isLocalRef))]
     return {
       mode, style: cloud.palette, title: cloud.title, problems: cloud.problems, files, cloud,
@@ -102,12 +213,12 @@ export class Library {
     }
   }
 
-  private dataReader(docId: string | undefined, given: Record<string, string> = {}) {
+  private dataReader({ docId, data: given = {}, files }: { docId?: string; data?: Record<string, string>; files?: Asset[] }) {
     let assets: Map<string, string> | undefined
     return (ref: string): string | undefined => {
       if (Object.hasOwn(given, ref)) return given[ref]
       if (!docId) return undefined
-      assets ??= new Map(this.store.assets(docId).map((a) => [a.ref, a.file]))
+      assets ??= new Map((files ?? this.store.assets(docId)).map((a) => [a.ref, a.file]))
       const file = assets.get(ref)
       try {
         return file && readFileSync(join(this.assetDir(docId), file), 'utf8')
@@ -120,24 +231,63 @@ export class Library {
   // ───────────────────────── 保存 ─────────────────────────
 
   /** 有问题的内容也会保存，由调用方决定怎么提示；转成飞书文档前必须改好 */
-  async save(viewer: Viewer, html: string, target: { id?: string; key?: string; keepFiles?: boolean; data?: Record<string, string> } = {}): Promise<{ doc: Doc; inspection: Inspection }> {
-    const existing = target.id ? this.store.doc(viewer.owner, target.id) : this.store.docByKey(viewer.owner, target.key ?? '')
-    if (target.id && !existing) throw new ApiError(404, 'NOT_FOUND', `没有找到文档「${target.id}」`)
-    const inspection = this.inspect(html, { docId: existing?.id, data: target.data })
+  async save(viewer: Viewer, html: string, options: SaveOptions = {}): Promise<{ doc: Doc; inspection: Inspection }> {
+    const existing = options.doc ?? this.store.docByKey(viewer.owner, options.key ?? '')
+    const inspection = this.inspect(html, { docId: existing?.id, data: options.data })
     const { mode, style, title, text } = inspection
     const now = Date.now()
     const content = { html, mode, style, title, excerpt: text.replace(/\s+/g, ' ').trim().slice(0, 140), word_count: countWords(text) }
     if (existing) {
+      if (existing.mode !== mode && existing.owner !== viewer.owner) throw new ApiError(403, 'FORBIDDEN', '只有文档的作者可以切换写作方式')
       // 换了写作方式的内容会整篇替换，先留下原来的那一版
       if (existing.mode !== mode) this.store.saveVersion(existing.id, { html: existing.html, updated_at: existing.updated_at, matches: 0 })
       this.review.follow(existing, html)
-      if (existing.html !== html) this.store.updateDoc(existing.id, { ...content, updated_at: Math.max(now, existing.updated_at + 1) })
-      if (!target.keepFiles) await this.pruneAssets(existing.id, [...inspection.files, ...this.otherFiles(existing.id)])
-      return { doc: this.store.doc(viewer.owner, existing.id)!, inspection }
+      if (existing.html !== html) {
+        this.store.updateDoc(existing.id, { ...content, updated_at: Math.max(now, existing.updated_at + 1) })
+        this.record(existing, viewer, options.via ?? 'web', options.split)
+      }
+      if (!options.keepFiles) await this.pruneAssets(existing.id, inspection.files)
+      return { doc: this.store.docById(existing.id)!, inspection }
     }
     const id = randomCode(12)
-    this.store.insertDoc({ id, owner: viewer.owner, source_key: target.key ?? '', ...content, created_at: now, updated_at: now })
-    return { doc: this.store.doc(viewer.owner, id)!, inspection }
+    this.store.insertDoc({ id, owner: viewer.owner, source_key: options.key ?? '', ...content, created_at: now, updated_at: now })
+    this.record(undefined, viewer, options.via ?? 'web', false, id)
+    return { doc: this.store.docById(id)!, inspection }
+  }
+
+  private record(before: Doc | undefined, viewer: Viewer, via: Via, split = false, id = before!.id, onlyFiles = false) {
+    this.history.record(before, this.store.docById(id)!, viewer.owner, via, { filesOf: (html) => this.inspect(html, { docId: id }).files, split, onlyFiles })
+  }
+
+  /** 换了图片或数据，源码没有变，但内容变了：网页要刷新，飞书文档也要重新同步，修改历史里也留下换之前的样子。在换之前调用 */
+  private filesChanging(viewer: Viewer, id: string, via: Via) {
+    const before = this.store.docById(id)!
+    this.store.updateDoc(id, { updated_at: Math.max(Date.now(), before.updated_at + 1) })
+    this.record(before, viewer, via, false, id, true)
+  }
+
+  // ───────────────────────── 修改历史 ─────────────────────────
+
+  revisions = (doc: Doc): Revision[] => this.store.revisions(doc.id)
+
+  /** 某一版当时的样子，用来预览。files 是那一版用到的文件 */
+  revision(doc: Doc, id: number): { doc: Doc; files?: Asset[] } | undefined {
+    const found = this.store.revision(doc.id, id)
+    if (!found) return undefined
+    const { html, mode, title, assets } = found
+    return { doc: { ...doc, html, mode, title, style: this.inspect(html, { docId: doc.id, files: assets ?? undefined }).style }, ...(assets ? { files: assets } : {}) }
+  }
+
+  /** 恢复到某一版。现在的内容也留在历史里，可以再换回来 */
+  async restore(viewer: Viewer, doc: Doc, id: number): Promise<Doc> {
+    const found = this.store.revision(doc.id, id)
+    if (!found) throw new ApiError(404, 'NOT_FOUND', '没有找到这一版')
+    const { inspection } = await this.save(viewer, found.html, { doc, via: 'restore', keepFiles: true })
+    const now = new Map(this.store.assets(doc.id).map((a) => [a.ref, a.file]))
+    if (found.html === doc.html && found.assets?.some((a) => now.get(a.ref) !== a.file)) this.filesChanging(viewer, doc.id, 'restore')
+    for (const asset of found.assets ?? []) this.store.saveAsset(doc.id, asset)
+    await this.pruneAssets(doc.id, inspection.files)
+    return this.store.docById(doc.id)!
   }
 
   private readonly welcomes = new Map<string, Promise<void>>()
@@ -185,7 +335,8 @@ export class Library {
       this.review.follow(doc, html)
       this.store.updateDoc(doc.id, { html, mode, style, title, excerpt: text.replace(/\s+/g, ' ').trim().slice(0, 140), word_count: countWords(text), updated_at })
       this.store.saveVersion(doc.id, { html: doc.html, updated_at: doc.updated_at, matches: updated_at })
-      return { doc: this.store.doc(viewer.owner, doc.id)!, lost }
+      this.record(doc, viewer, 'switch')
+      return { doc: this.store.docById(doc.id)!, lost }
     }
     const now = Math.max(Date.now(), doc.updated_at + 1)
     // 时间也恢复成原来的，这样已经转好的飞书文档不会被当成需要重新同步
@@ -197,7 +348,7 @@ export class Library {
       const { html, lost } = toFeishu(source, options.palette || (before && other!.palette) || settings.palette)
       return swap(html, now, lost)
     }
-    const { html, lost } = toFree(parseCloudDoc(source, this.config.timeZone, { data: this.dataReader(doc.id) }), options.style || (before && other!.style) || settings.style || STYLES[0]!.name, this.config.timeZone)
+    const { html, lost } = toFree(parseCloudDoc(source, this.config.timeZone, { data: this.dataReader({ docId: doc.id }) }), options.style || (before && other!.style) || settings.style || STYLES[0]!.name, this.config.timeZone)
     const large = this.store.assets(doc.id).filter((a) => a.size > MAX_IMAGE_BYTES)
     return swap(html, now, large.length ? [...lost, `超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB 的附件`] : lost)
   }
@@ -211,7 +362,7 @@ export class Library {
   /** 只换外观，不算改过内容：仍然能原样切回另一种写作方式 */
   private async setLook(viewer: Viewer, doc: Doc, name: 'style' | 'palette', value: string): Promise<Doc> {
     const version = this.store.version(doc.id)
-    const saved = (await this.save(viewer, setMeta(doc.html, name, value), { id: doc.id })).doc
+    const saved = (await this.save(viewer, setMeta(doc.html, name, value), { doc })).doc
     if (version?.matches === doc.updated_at) this.store.saveVersion(doc.id, { ...version, matches: saved.updated_at })
     return saved
   }
@@ -223,7 +374,7 @@ export class Library {
     const synced = doc.cloud_source_at === doc.updated_at && ![...cloud.blocks.values()].some((b) => b.local.diagram || b.local.svg)
     const saved = await this.setLook(viewer, doc, 'palette', palette)
     if (synced) this.store.updateDoc(doc.id, { cloud_source_at: saved.updated_at })
-    return this.store.doc(doc.owner, doc.id)!
+    return this.store.docById(doc.id)!
   }
 
   async remove(doc: Doc) {
@@ -246,11 +397,11 @@ export class Library {
     }
   }
 
-  private parseForEditing = (doc: Doc) => parseCloudDoc(readSource(doc.html), this.config.timeZone, { data: this.dataReader(doc.id), editing: true })
+  private parseForEditing = (doc: Doc) => parseCloudDoc(readSource(doc.html), this.config.timeZone, { data: this.dataReader({ docId: doc.id }), editing: true })
 
   /** 把一小段 HTML 换成编辑器里的内容，用于插入图片、附件和图表 */
   fragment(doc: Doc, html: string): EditNode[] {
-    const cloud = parseCloudDoc(readSource(`<!DOCTYPE html><html><head><title>x</title></head><body>${html}</body></html>`), this.config.timeZone, { data: this.dataReader(doc.id), editing: true })
+    const cloud = parseCloudDoc(readSource(`<!DOCTYPE html><html><head><title>x</title></head><body>${html}</body></html>`), this.config.timeZone, { data: this.dataReader({ docId: doc.id }), editing: true })
     return new EditReader(cloud.blocks, this.config.timeZone, { ...this.renderOptions(doc), palette: doc.style }).nodes(cloud.roots)
   }
 
@@ -259,10 +410,15 @@ export class Library {
    * 编辑过程中不清理文件，删掉的图片还能撤销回来；done 表示编辑结束，这时再清理。
    */
   async saveEdit(viewer: Viewer, doc: Doc, edit: Edit, options: { base: number; force: boolean; done: boolean }): Promise<{ doc: Doc; inspection: Inspection }> {
-    if (options.base !== doc.updated_at && !options.force) throw new ApiError(409, 'CHANGED', '这篇文档在别处改过', '载入最新的内容，或者用这里的内容覆盖')
+    const stale = options.base !== doc.updated_at
+    if (stale && !options.force) {
+      const by = doc.updated_by || doc.owner
+      const name = by === viewer.owner ? undefined : this.person(by)?.name
+      throw new ApiError(409, 'CHANGED', name ? `${name} 刚刚改过这篇文档` : '这篇文档在别处改过', '载入最新的内容，或者用这里的内容覆盖')
+    }
     if ('content' in edit !== (doc.mode === 'feishu')) throw new ApiError(409, 'CHANGED', '这篇文档的写作方式已经改变', '刷新页面后重试')
     const html = 'content' in edit ? applyEditable(doc.html, edit.title, edit.content, this.config.timeZone) : applyChanges(edit.html, edit.changes, edit.title)
-    return this.save(viewer, html, { id: doc.id, keepFiles: !options.done })
+    return this.save(viewer, html, { doc, keepFiles: !options.done, split: stale })
   }
 
   /** 每个问题在编辑器里的第几个顶层节点；标题等不在正文里的问题没有位置 */
@@ -275,8 +431,8 @@ export class Library {
 
   assetDir = (id: string) => join(this.config.dataDir, 'assets', id)
 
-  /** touch 表示换掉已有的文件时，文档也算改过。编辑器自己会接着保存内容，不需要 */
-  async saveAsset(doc: Doc, ref: string, data: Uint8Array, touch = false): Promise<Asset> {
+  /** 给出 by 时，换掉已有的文件也算这个人改过文档。编辑器自己会接着保存内容，不需要 */
+  async saveAsset(doc: Doc, ref: string, data: Uint8Array, by?: Viewer): Promise<Asset> {
     if (!isLocalRef(ref) || ref.length > 1000) throw new ApiError(400, 'INVALID_ARGUMENT', '文件地址不正确')
     // 自由排版的文件全部写进网页，图片也受飞书限制，都不能太大
     const embedded = doc.mode === 'free' || /^image\//.test(mimeOf(ref))
@@ -287,26 +443,33 @@ export class Library {
     const file = `${createHash('sha256').update(data).digest('hex').slice(0, 32)}.${extension}`
     const path = join(this.assetDir(doc.id), file)
     await mkdir(this.assetDir(doc.id), { recursive: true })
-    if (!existsSync(path)) await writeFile(path, data)
+    if (existsSync(path)) await utimes(path, new Date(), new Date())
+    else await writeFile(path, data)
     const asset = { ref, file, size: data.byteLength, ...(await imageSize(path)) }
     const before = this.store.assets(doc.id).find((a) => a.ref === ref)
+    if (by && before && before.file !== file) this.filesChanging(by, doc.id, 'cli')
     this.store.saveAsset(doc.id, asset)
-    // 换了图片或数据，源码没有变，但内容变了：网页要刷新，飞书文档也要重新同步
-    if (touch && before && before.file !== file) this.store.updateDoc(doc.id, { updated_at: Math.max(Date.now(), this.store.doc(doc.owner, doc.id)!.updated_at + 1) })
     return asset
   }
 
-  private async pruneAssets(id: string, used: string[]) {
+  /** 去掉不再引用的文件。修改历史里的旧版本还在用的留着 */
+  private async pruneAssets(id: string, files: string[]) {
+    const used = new Set([...files, ...this.otherFiles(id)])
     const all = this.store.assets(id)
-    const unused = all.filter((a) => !used.includes(a.ref))
+    const unused = all.filter((a) => !used.has(a.ref))
     for (const a of unused) this.store.deleteAsset(id, a.ref)
-    const keep = new Set(all.filter((a) => !unused.includes(a)).map((a) => a.file))
-    for (const a of unused) if (!keep.has(a.file)) await rm(join(this.assetDir(id), a.file), { force: true })
+    const keep = new Set([...all.filter((a) => used.has(a.ref)), ...this.history.files(id)].map((a) => a.file))
+    const dropped = new Set(unused.map((a) => a.file))
+    for (const file of await readdir(this.assetDir(id)).catch(() => [])) {
+      if (keep.has(file)) continue
+      const path = join(this.assetDir(id), file)
+      if (dropped.has(file) || Date.now() - (await stat(path)).mtimeMs > FRESH_FILE) await rm(path, { force: true })
+    }
   }
 
-  private async dataUrls(id: string): Promise<Map<string, string>> {
+  private async dataUrls(id: string, files = this.store.assets(id)): Promise<Map<string, string>> {
     const entries = await Promise.all(
-      this.store.assets(id).filter((a) => a.size <= MAX_IMAGE_BYTES).map(async (a) => {
+      files.filter((a) => a.size <= MAX_IMAGE_BYTES).map(async (a) => {
         const body = await readFile(join(this.assetDir(id), a.file))
         return [a.ref, `data:${mimeOf(a.file).replace(/;\s*/g, ';')};base64,${body.toString('base64')}`] as const
       }),
@@ -316,9 +479,9 @@ export class Library {
 
   // ───────────────────────── 显示 ─────────────────────────
 
-  /** data 是直接写进网页的素材，不给时引用服务上的地址。lines 时带上源码行号 */
-  private renderOptions(doc: Doc, data?: Map<string, string>, lines = false): RenderOptions {
-    const assets = new Map(this.store.assets(doc.id).map((a) => [a.ref, a]))
+  /** data 是直接写进网页的素材，不给时引用服务上的地址。files 是预览旧版本时用的文件，lines 时带上源码行号 */
+  private renderOptions(doc: Doc, { data, files = this.store.assets(doc.id), lines = false }: { data?: Map<string, string>; files?: Asset[]; lines?: boolean } = {}): RenderOptions {
+    const assets = new Map(files.map((a) => [a.ref, a]))
     return {
       timeZone: this.config.timeZone,
       lines,
@@ -329,16 +492,16 @@ export class Library {
     }
   }
 
-  /** 飞书文档模式的正文。inline 时素材直接写进网页，可以离线打开 */
-  async article(doc: Doc, opts: { inline?: boolean; lines?: boolean } = {}): Promise<Rendered & { inspection: Inspection }> {
-    const inspection = this.inspect(doc.html, { docId: doc.id })
+  /** 飞书文档模式的正文。inline 时素材直接写进网页，可以离线打开。files 是预览旧版本时用的文件 */
+  async article(doc: Doc, opts: { inline?: boolean; files?: Asset[]; lines?: boolean } = {}): Promise<Rendered & { inspection: Inspection }> {
+    const inspection = this.inspect(doc.html, { docId: doc.id, files: opts.files })
     const data = opts.inline ? await this.dataUrls(doc.id) : undefined
-    return { ...renderCloudDoc(inspection.cloud!, this.renderOptions(doc, data, opts.lines)), inspection }
+    return { ...renderCloudDoc(inspection.cloud!, this.renderOptions(doc, { data, files: opts.files, lines: opts.lines })), inspection }
   }
 
   /** 自由排版模式的完整网页，素材都写在里面。edit 时给可以改的文字加上编号 */
-  async freePage(doc: Doc, opts: { edit?: boolean; extraHead?: string; mermaid?: string; lines?: boolean } = {}): Promise<string> {
-    const data = await this.dataUrls(doc.id)
+  async freePage(doc: Doc, opts: { edit?: boolean; extraHead?: string; mermaid?: string; files?: Asset[]; lines?: boolean } = {}): Promise<string> {
+    const data = await this.dataUrls(doc.id, opts.files)
     const source = readSource(doc.html)
     return assembleFree(opts.edit ? markRegions(source) : source, (ref) => data.get(ref), (opts.extraHead ?? '') + (needsMermaid(doc.html) ? (opts.mermaid ?? '') : ''), opts.lines)
   }
@@ -346,7 +509,7 @@ export class Library {
   /** 导出 Markdown 用的内容。自由排版先按规则换成飞书文档的结构 */
   cloudOf(doc: Doc): CloudDoc {
     const source = readSource(doc.html)
-    return parseCloudDoc(doc.mode === 'free' ? readSource(toFeishu(source, '').html) : source, this.config.timeZone, { data: this.dataReader(doc.id) })
+    return parseCloudDoc(doc.mode === 'free' ? readSource(toFeishu(source, '').html) : source, this.config.timeZone, { data: this.dataReader({ docId: doc.id }) })
   }
 
   /** 文档里引用的本地文件。没有上传或者太大时返回空 */
@@ -453,7 +616,7 @@ export class Library {
   private start(doc: Doc, input: PublishInput, job: () => Promise<PublishResult>, trust = false): { doc: Doc } {
     this.store.updateDoc(doc.id, { cloud_state: 'publishing', cloud_stage: '准备中', cloud_progress: 0, cloud_error: '', cloud_notes: [] })
     void this.run(input.api, doc, job, trust)
-    return { doc: this.store.doc(doc.owner, doc.id)! }
+    return { doc: this.store.docById(doc.id)! }
   }
 
   private async run(api: FeishuApi, doc: Doc, job: () => Promise<PublishResult>, trust: boolean) {

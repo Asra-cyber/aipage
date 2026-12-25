@@ -4,6 +4,7 @@ import { DEFAULT_PALETTE, paletteOf } from '../format/palettes.ts'
 import { formatDate } from '../format/text.ts'
 import { STYLES } from '../free/presets.ts'
 import { html, type Raw, raw } from '../lib/html.ts'
+import { SHARE_LABELS } from '../sharing.ts'
 import { icon, layout, paletteTiles, PRODUCT, sheet, siteHeader, styleTiles, type Theme } from './layout.ts'
 
 /** 当天只显示时间，当年省略年份 */
@@ -35,7 +36,7 @@ const item = (doc: Doc, timeZone: string) => html`
 <li class="doc" data-id="${doc.id}" data-title="${doc.title}" data-excerpt="${doc.excerpt}" data-mode="${doc.mode}" data-updated="${doc.updated_at}" data-created="${doc.created_at}">
   ${sheet({ src: `/d/${doc.id}/raw?thumb=1`, title: '', width: doc.mode === 'free' ? 1200 : 900, free: doc.mode === 'free' })}
   <h3><a href="/d/${doc.id}/">${doc.title}</a></h3>
-  <p><i class="spine" style="background:${spineOf(doc)}"></i>${modeLabel(doc)}<time>${formatWhen(doc.updated_at, timeZone)}</time>${cloudState(doc)}</p>
+  <p><i class="spine" style="background:${spineOf(doc)}"></i>${modeLabel(doc)}<time>${formatWhen(doc.updated_at, timeZone)}</time>${doc.share !== 'private' && html`<span class="doc-shared">${SHARE_LABELS[doc.share]}</span>`}${cloudState(doc)}</p>
   <div class="doc-actions">
     <a class="icon-button" href="/d/${doc.id}/#edit" title="编辑" aria-label="编辑《${doc.title}》">${icon('edit')}</a>
     <button type="button" class="icon-button" data-action="delete" title="删除" aria-label="删除《${doc.title}》">${icon('trash')}</button>

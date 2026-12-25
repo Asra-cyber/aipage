@@ -8,6 +8,8 @@
   }
   const { id } = $('#reader-actions').dataset
   const free = $('#reader-actions').dataset.mode === 'free'
+  /** 交给 AI、取回飞书评论只有作者可以；每条评论能做什么由服务给出，见 c.can */
+  const owner = $('#reader-actions').dataset.role === 'owner'
   /** 切换编辑时框架会换成新的一个，每次都重新找 */
   const frames = () => [...document.querySelectorAll('.free-frame')]
   const panel = $('#review')
@@ -109,7 +111,7 @@
   async function load(quiet = false) {
     const data = await call('GET', `/documents/${id}/comments`, undefined, quiet)
     if (version && data.version !== version) {
-      if (!editing) return renew()
+      if (!editing) return renew(data.by_me)
       // 可能是自己刚保存、结果还没有返回；下一次仍然对不上，才是别处改过
       if (newer === data.version) refresh.hidden = false
       newer = data.version
@@ -125,9 +127,9 @@
     mark()
   }
 
-  /** 内容有了新版本。正在写东西时不打断，由用户自己刷新 */
-  function renew() {
-    const busy = writing || $('dialog[open]') || (!free && !getSelection().isCollapsed) || $('.palette-menu[open]')
+  /** 内容有了新版本。正在写东西时不打断，由用户自己刷新；同事正在改时会接连有新版本，也不自动刷新 */
+  function renew(byMe) {
+    const busy = !byMe || writing || $('dialog[open]') || (!free && !getSelection().isCollapsed) || $('.palette-menu[open]')
     if (busy) return void (refresh.hidden = false)
     reload()
   }
@@ -221,7 +223,7 @@
       if (docked) toggle(true)
       await load()
       select(active, false)
-      if (!docked && !document.body.classList.contains('reviewing')) say('已添加。写完点上方的评论，一起交给 AI')
+      if (!docked && !document.body.classList.contains('reviewing')) say(owner ? '已添加。写完点上方的评论，一起交给 AI' : '已添加，作者会看到')
     } catch (err) {
       say(err.message)
     }
@@ -260,22 +262,22 @@
     card.append(el('p', { className: `comment-quote${c.kind === 'text' ? '' : ' is-label'}` }, where, moved && el('i', { textContent: moved })))
     const last = c.notes.at(-1)
     for (const n of c.notes) {
-      card.append(el('div', { className: `comment-note is-${n.author}` }, n.author === 'ai' && el('b', { textContent: 'AI' }), n.from === 'feishu' && el('b', { textContent: '飞书' }), el('p', { textContent: n.text })))
+      card.append(el('div', { className: `comment-note is-${n.author}` }, n.author === 'ai' && el('b', { textContent: 'AI' }), n.from === 'feishu' && el('b', { textContent: '飞书' }), n.name && el('b', { textContent: n.name }), el('p', { textContent: n.text })))
       // 改动紧跟在 AI 最后一次的说明后面
       if (n === last && n.author === 'ai') card.append(changeOf(c) ?? '')
     }
     if (last.author !== 'ai' && c.state !== 'draft') card.append(changeOf(c) ?? '')
-    const actions = el('div', { className: 'comment-actions' })
-    if (c.state === 'draft') {
-      actions.append(button('修改', (e) => compose({ editing: c }, boxOf(e.currentTarget))), button('删除', () => act('DELETE', `/comments/${c.id}`)))
-    } else if (c.state === 'open') {
-      actions.append(el('span', { textContent: agent === 'working' ? 'AI 正在改' : '已交给 AI' }), button('补充', (e) => compose({ replying: c }, boxOf(e.currentTarget))), button('不用改了', () => act('PUT', `/comments/${c.id}`, { closed: true })))
-    } else if (c.state === 'done') {
-      actions.append(button('可以了', () => act('PUT', `/comments/${c.id}`, { closed: true }), 'button'), button('回复', (e) => compose({ replying: c }, boxOf(e.currentTarget))))
-    } else {
-      actions.append(button('重新打开', () => act('PUT', `/comments/${c.id}`, { closed: false })), button('删除', () => act('DELETE', `/comments/${c.id}`)))
-    }
-    card.append(actions)
+    const { edit, reply, manage } = c.can
+    const write = (text, what) => button(text, (e) => compose(what, boxOf(e.currentTarget)))
+    const close = (text, className) => manage && button(text, () => act('PUT', `/comments/${c.id}`, { closed: true }), className)
+    const remove = manage && button('删除', () => act('DELETE', `/comments/${c.id}`))
+    const actions = {
+      draft: () => [edit ? write('修改', { editing: c }) : reply && write('回复', { replying: c }), !edit && close('不用改了'), remove],
+      open: () => [el('span', { textContent: agent === 'working' ? 'AI 正在改' : '已交给 AI' }), reply && write('补充', { replying: c }), close('不用改了')],
+      done: () => [close('可以了', 'button'), reply && write('回复', { replying: c })],
+      closed: () => [manage && button('重新打开', () => act('PUT', `/comments/${c.id}`, { closed: false })), remove],
+    }[c.state]().filter(Boolean)
+    if (actions.length) card.append(el('div', { className: 'comment-actions' }, ...actions))
     card.addEventListener('click', (e) => {
       if (e.target.closest('button') || !getSelection().isCollapsed) return
       select(c.id)
@@ -307,6 +309,7 @@
   }
 
   function footer() {
+    if (!owner) return
     const count = (state) => comments.filter((c) => c.state === state).length
     const [drafts, open, done] = ['draft', 'open', 'done'].map(count)
     const kids = []
@@ -319,7 +322,9 @@
         } catch {
           return
         }
-        const sent = await act('POST', `/documents/${id}/comments/submit`)
+        // 点下去之前刚到的同事评论还没看过，留到下一次
+        const seen = Math.max(...comments.flatMap((c) => c.notes.map((n) => n.at)))
+        const sent = await act('POST', `/documents/${id}/comments/submit`, { seen })
         if (sent && agent !== 'waiting') copied = await window.copyText(promptText())
         render()
       }, 'button button-primary'))

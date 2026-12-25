@@ -7,6 +7,7 @@ import { readSource } from '../src/format/source.ts'
 import { align, changes, common } from '../src/lib/align.ts'
 import { locate, occurrences, passagesOf, squash, unitsOf } from '../src/review/passages.ts'
 import { HOSTED, page, setup } from './helpers.ts'
+import { USERS } from './mock-feishu.ts'
 
 /** 结果可重复的随机数 */
 export function random(seed: number) {
@@ -235,8 +236,9 @@ describe('圈着改', () => {
       await hosted.login()
       const doc = (await hosted.api('POST', '/documents', { html: page('<p>内容</p>') })).json.id
       const own = (await hosted.api('POST', `/documents/${doc}/comments`, { text: '改' })).json.id
-      assert.ok(hosted.store.comment(hosted.store.onlyUser()!.union_id, own))
-      assert.equal(hosted.store.comment('ou_other', own), undefined)
+      const other = hosted.browser()
+      await other.login('/', USERS.li)
+      for (const [method, path] of [['GET', `/documents/${doc}/comments`], ['PUT', `/comments/${own}`], ['DELETE', `/comments/${own}`]] as const) assert.equal((await other.api(method, path, method === 'PUT' ? { closed: true } : undefined)).status, 404)
       hosted.jar.clear()
       assert.equal((await hosted.api('GET', `/documents/${doc}/comments`)).status, 401)
     } finally {

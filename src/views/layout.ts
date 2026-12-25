@@ -15,6 +15,8 @@ const ICONS = {
   file: '<path d="M6 3h6l3 3v11H6zM12 3v3h3"/>',
   download: '<path d="M10 3v9m-3.500-3.500L10 12l3.500-3.500M4 16h12"/>',
   external: '<path d="M8 5H5v10h10v-3M11 4h5v5M16 4l-7 7"/>',
+  more: '<g fill="currentColor" stroke="none"><circle cx="4.500" cy="10" r="1.500"/><circle cx="10" cy="10" r="1.500"/><circle cx="15.500" cy="10" r="1.500"/></g>',
+  share: '<path d="M11 4.500 16.500 9 11 13.500V11c-4 0-6 1.200-7.500 4C3.800 10.500 6 7.300 11 7Z"/>',
   trash: '<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.600L14 6"/>',
   comment: '<path d="M3.500 4.500h13v9.500H9L5.500 17v-3h-2z"/>',
 } as const
@@ -98,9 +100,17 @@ export const modeSwitch = (current: string): Raw => html`
 export const viewSwitch = html`
 <div class="editor-view" id="view-switch" role="radiogroup" aria-label="阅读或编辑">${[['read', '阅读'], ['edit', '编辑']].map(([value, label]) => html`<label><input type="radio" name="view" value="${value!}" autocomplete="off" ${value === 'read' && 'checked'}><span>${label!}</span></label>`)}</div>`
 
-export const downloadMenu = (id: string): Raw => html`
-<details class="palette-menu"><summary class="bar-button" title="下载">${icon('download')}<span>下载</span></summary>
-  <div class="palette-list download-list">${[['html', 'HTML', '一个文件，可以离线打开'], ['md', 'Markdown', '有图片或附件时，一起打包成 zip']].map(([format, label, look]) => html`<a href="/api/v1/documents/${id}/export?format=${format!}" download><b>${label!}</b><small>${look!}</small></a>`)}</div>
+/** 右上角的菜单。修改历史和访问记录只有作者能看，由 doc-panels.js 打开 */
+export const docMenu = ({ id, owner, local, free }: { id: string; owner: boolean; local: boolean; free: boolean }): Raw => html`
+<details class="palette-menu doc-menu"><summary class="icon-button" aria-label="更多" title="更多">${icon('more')}</summary>
+  <div class="palette-list menu-list">
+    <button type="button" data-panel="details">文档详情</button>
+    ${owner && html`<button type="button" data-panel="history">修改历史</button>`}
+    ${owner && !local && html`<button type="button" data-panel="visits">访问记录</button>`}
+    <hr>
+    ${[['html', '下载为 HTML', '一个文件，可以离线打开'], ['md', '下载为 Markdown', '有图片或附件时，一起打包成 zip']].map(([format, label, look]) => html`<a href="/api/v1/documents/${id}/export?format=${format!}" download>${label!}<small>${look!}</small></a>`)}
+    ${free && html`<hr><a href="/d/${id}/raw" target="_blank">在新窗口打开</a>`}
+  </div>
 </details>`
 
 /** 按固定宽度渲染真实页面，再缩小到容器里 */

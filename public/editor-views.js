@@ -59,9 +59,10 @@ export function nodeViews(tools) {
   return {
     title(node) {
       const contentDOM = el('h1')
-      const meta = el('p', { class: 'article-meta', ...readonly }, tools.meta)
+      const meta = el('p', { class: 'article-meta', ...readonly })
+      meta.innerHTML = tools.meta
       tools.metaDOM = meta
-      return { dom: el('header', { class: 'article-header' }, contentDOM, meta), contentDOM, ignoreMutation: outside(contentDOM), update: (next) => next.type === node.type }
+      return { dom: el('header', { class: 'article-header' }, contentDOM, meta), contentDOM, stopEvent: (e) => meta.contains(e.target), ignoreMutation: outside(contentDOM), update: (next) => next.type === node.type }
     },
 
     todo_item(node, view, getPos) {

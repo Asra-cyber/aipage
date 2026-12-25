@@ -25,10 +25,25 @@ export interface CommentView {
   /** 在网页上找回这一处用 */
   nth: number
   total: number
-  notes: Note[]
+  notes: SignedNote[]
   /** 交给 AI 之后这一处的变化。parts 太长时没有；只换了图时 media 为 true */
   change?: { parts?: Change[]; media?: boolean }
+  /** 正在看的这个人能做什么 */
+  can: Rights
   created_at: number
+}
+
+/** 给人看的一句话：不带用户 ID，换成姓名 */
+export type SignedNote = Omit<Note, 'by'> & { name?: string }
+type NameOf = (user: string) => string | undefined
+
+/** 作者能处理所有评论，其他人只能处理自己写的 */
+export interface Rights {
+  /** 修改最后一句 */
+  edit: boolean
+  reply: boolean
+  /** 关闭、重新打开和删除 */
+  manage: boolean
 }
 
 /** 命令行取到的意见，带上那一段源码 */
@@ -39,10 +54,14 @@ export interface Task {
   where: string
   lines: number[]
   source: string
-  notes: Note[]
+  /** 同事写的带 name */
+  notes: SignedNote[]
 }
 
-/** 网页上的评论：用户圈出来，AI 取走去改，改完回复，最后由用户关闭 */
+/**
+ * 网页上的评论：用户圈出来，AI 取走去改，改完回复，最后由用户关闭。
+ * 分享出去的文档，登录的人都能评论，但只有作者能交给 AI：AI 在作者的电脑上运行，别人的话要作者看过才给它。
+ */
 export class Review {
   private readonly store: Store
   private readonly parsed = new Map<string, Passages>()
@@ -63,11 +82,23 @@ export class Review {
     return found
   }
 
+  // ───────────────────────── 权限 ─────────────────────────
+
+  rights(doc: Doc, { notes, state }: Comment, user: string): Rights {
+    const owner = user === doc.owner
+    const wrote = (n: Note) => n.author === 'user' && (n.by ?? doc.owner) === user
+    // 已经交给 AI 的，别人再补充会把它从 AI 那里撤回来
+    return { edit: wrote(notes.at(-1)!), reply: owner || state === 'draft' || state === 'done', manage: owner || wrote(notes[0]!) }
+  }
+
+  /** 从飞书取回的评论来自作者自己的飞书文档，不给别人看 */
+  visible = (doc: Doc, comment: Comment, user: string) => comment.state !== 'ignored' && (user === doc.owner || !comment.origin)
+
   // ───────────────────────── 用户 ─────────────────────────
 
-  add(doc: Doc, text: unknown, pick?: Partial<Pick>): Comment {
+  add(doc: Doc, text: unknown, pick: Partial<Pick> | undefined, user: string): Comment {
     const now = Date.now()
-    const base = { id: randomCode(8), doc_id: doc.id, state: 'draft' as const, before: null, origin: null, notes: [{ author: 'user' as const, text: valid(text), at: now }], created_at: now, updated_at: now }
+    const base = { id: randomCode(8), doc_id: doc.id, state: 'draft' as const, before: null, origin: null, notes: [written(doc, text, user, now)], created_at: now, updated_at: now }
     let comment: Comment = { ...base, kind: 'page', quote: '', label: '全文', first: -1, last: -1 }
     if (pick) {
       const number = (value: unknown) => (Number.isInteger(value) && Number(value) >= 0 ? Number(value) : 0)
@@ -86,18 +117,18 @@ export class Review {
   }
 
   /** 修改还没交给 AI 的那句话 */
-  edit(comment: Comment, text: unknown) {
+  edit(doc: Doc, comment: Comment, text: unknown, user: string) {
     if (comment.state !== 'draft') throw new ApiError(409, 'SUBMITTED', '已经交给 AI，不能再修改', '可以补充一条回复')
-    this.store.saveComment({ ...comment, notes: [...comment.notes.slice(0, -1), { author: 'user', text: valid(text), at: Date.now() }], updated_at: Date.now() })
+    this.store.saveComment({ ...comment, notes: [...comment.notes.slice(0, -1), written(doc, text, user)], updated_at: Date.now() })
   }
 
-  /** 用户回复后要再交给 AI；AI 回复后轮到用户确认 */
-  reply(comment: Comment, text: unknown, author: Note['author']): Comment {
-    if (author === 'ai' && (comment.state === 'draft' || comment.state === 'closed')) {
+  /** 用户回复后要再交给 AI；AI 回复后轮到用户确认。user 为空表示是 AI 回复 */
+  reply(doc: Doc, comment: Comment, text: unknown, user?: string): Comment {
+    if (user === undefined && (comment.state === 'draft' || comment.state === 'closed')) {
       throw new ApiError(409, 'NOT_OPEN', comment.state === 'closed' ? '用户已经关闭了这条评论' : '用户还在写，没有交给 AI', '用 aipage comments 查看待处理的评论')
     }
     const now = Date.now()
-    const next: Comment = { ...comment, state: author === 'ai' ? 'done' : 'draft', notes: [...comment.notes, { author, text: valid(text), at: now }], updated_at: now }
+    const next: Comment = { ...comment, state: user === undefined ? 'done' : 'draft', notes: [...comment.notes, user === undefined ? { author: 'ai', text: valid(text), at: now } : written(doc, text, user, now)], updated_at: now }
     this.store.saveComment(next)
     return next
   }
@@ -153,9 +184,9 @@ export class Review {
     if (comment.state === 'closed') this.store.saveComment({ ...comment, state: comment.notes.at(-1)!.author === 'ai' ? 'done' : 'draft', updated_at: Date.now() })
   }
 
-  /** 把攒下的意见一起交给 AI，并记下现在的内容 */
-  submit(doc: Doc): number {
-    const drafts = this.store.comments(doc.id).filter((c) => c.state === 'draft')
+  /** 把攒下的意见一起交给 AI，并记下现在的内容。seen 是作者看到的最后一句话的时间，同事在这之后写的先不交 */
+  submit(doc: Doc, seen = 0): number {
+    const drafts = this.store.comments(doc.id).filter((c) => c.state === 'draft' && c.notes.every((n) => !n.by || n.at <= seen))
     const passages = drafts.length ? this.passages(doc) : undefined
     for (const c of drafts) this.store.saveComment({ ...c, state: 'open', before: c.first < 0 ? null : snapshot(passages!, c), updated_at: Date.now() })
     return drafts.length
@@ -175,20 +206,27 @@ export class Review {
     return states.length ? Object.fromEntries([...new Set(states)].map((s) => [s, states.filter((x) => x === s).length])) : undefined
   }
 
-  /** 按在文中的先后排列，对全文提的放在最前 */
-  view(doc: Doc): CommentView[] {
-    const comments = this.store.comments(doc.id).filter((c) => c.state !== 'ignored')
+  private signed = (doc: Doc, notes: Note[], nameOf: NameOf): SignedNote[] =>
+    notes.map(({ by, ...n }) => {
+      const name = n.author === 'user' && !n.from ? nameOf(by ?? doc.owner) : undefined
+      return { ...n, ...(name ? { name } : {}) }
+    })
+
+  /** 按在文中的先后排列，对全文提的放在最前。user 是正在看的人 */
+  view(doc: Doc, user: string, nameOf: NameOf): CommentView[] {
+    const comments = this.store.comments(doc.id).filter((c) => this.visible(doc, c, user))
     if (!comments.length) return []
     const passages = this.passages(doc)
     const order = (c: Comment) => (c.kind === 'page' ? -1 : c.first < 0 ? Number.POSITIVE_INFINITY : c.first)
     return comments.sort((a, b) => order(a) - order(b) || a.created_at - b.created_at).map((c) => {
-      const { id, state, kind, quote, label, notes, created_at } = c
-      const base = { id, state, kind, quote, label, notes, created_at, line: 0, end_line: 0, nth: 0, total: 0 }
+      const { id, state, kind, quote, label, created_at } = c
+      const base = { id, state, kind, quote, label, notes: this.signed(doc, c.notes, nameOf), can: this.rights(doc, c, user), created_at, line: 0, end_line: 0, nth: 0, total: 0 }
       if (kind === 'page') return { ...base, text: 'kept' as const }
       if (c.first < 0) return { ...base, text: 'gone' as const }
       const [from, to] = [passages.list[c.first]!, passages.list[c.last]!]
       const now = snapshot(passages, c)
-      const change = state !== 'draft' && c.before && c.before.source !== now.source
+      // 改动里有以前的内容，和修改历史一样只给作者看
+      const change = user === doc.owner && state !== 'draft' && c.before && c.before.source !== now.source
         // 图的文字是画图用的源码，显示出来没有意义
         ? c.before.text === now.text || passages.list.slice(c.first, c.last + 1).every((p) => p.kind === 'media') ? { media: true } : { parts: changes(c.before.text, now.text) }
         : undefined
@@ -214,7 +252,7 @@ export class Review {
   // ───────────────────────── AI ─────────────────────────
 
   /** 交给 AI 的意见。wait 表示 AI 会一直等到用户点“交给 AI” */
-  tasks(doc: Doc, wait: boolean): { finished: boolean; tasks: Task[] } {
+  tasks(doc: Doc, wait: boolean, nameOf: NameOf): { finished: boolean; tasks: Task[] } {
     const agent = this.agents.get(doc.id) ?? { seen: 0, taken: 0, finished: false }
     this.agents.set(doc.id, agent)
     // 上一次等待留下的结束标记，不影响新的一次
@@ -230,7 +268,7 @@ export class Review {
       tasks: open.sort((a, b) => a.first - b.first).map((c) => {
         const [from, to] = [passages!.list[c.first], passages!.list[c.last]]
         const where = c.kind === 'page' ? '全文' : !from ? '原文已经删掉' : c.kind === 'block' ? c.label : c.label || '正文'
-        return { id: c.id, quote: c.quote, where, lines: from ? [...new Set([from.line, to!.endLine])] : [], source: from ? snapshot(passages!, c).source.slice(0, 4000) : (c.before?.source ?? '').slice(0, 4000), notes: c.notes }
+        return { id: c.id, quote: c.quote, where, lines: from ? [...new Set([from.line, to!.endLine])] : [], source: from ? snapshot(passages!, c).source.slice(0, 4000) : (c.before?.source ?? '').slice(0, 4000), notes: this.signed(doc, c.notes, (user) => (user === doc.owner ? undefined : nameOf(user))) }
       }),
     }
   }
@@ -294,6 +332,8 @@ const snapshot = (passages: Passages, { first, last }: Comment) => ({
   text: textOf(passages, [first, last], 'plain'),
   source: passages.source.slice(passages.list[first]!.start, passages.list[last]!.end),
 })
+
+const written = (doc: Doc, text: unknown, user: string, at = Date.now()): Note => ({ author: 'user', text: valid(text), at, ...(user === doc.owner ? {} : { by: user }) })
 
 function valid(text: unknown): string {
   const value = typeof text === 'string' ? text.trim() : ''

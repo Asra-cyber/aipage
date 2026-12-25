@@ -59,6 +59,7 @@ function createSaver({ id, base, collect, saved }) {
         (err) => {
           if (err.code === 'CHANGED') {
             blocked = true
+            $('#changed-title').textContent = err.message
             show('在别处改过，没有保存', true)
             if (!$('#changed').open) $('#changed').showModal()
           } else {
@@ -168,6 +169,7 @@ export async function startEditing({ id, mode }) {
   }
   const editor = await (mode === 'free' ? editFree : editDoc)(id, data)
   document.body.classList.add('is-editing')
+  if (data.recent) toast(`${data.recent} 几分钟内改过这篇文档，可能还在编辑。同时修改时，会让你选择保留哪一份`, 7000)
   return {
     settle: editor.saver.settle,
     async stop() {
@@ -209,7 +211,6 @@ async function editDoc(id, data) {
   const { openDocument } = await import('./editor-doc.js')
   const article = $('.article')
   const main = $('.reader-article')
-  const wordsOf = ({ word_count }) => `共 ${word_count.toLocaleString('zh-CN')} 字`
   let toc = data.toc_html
   let doc
 
@@ -218,7 +219,7 @@ async function editDoc(id, data) {
     collect: () => doc.collect(),
     saved(result) {
       doc.update(result)
-      doc.setMeta(`刚刚修改，${wordsOf(result)}`)
+      doc.setMeta(result.byline)
       if (result.toc_html !== toc) {
         toc = result.toc_html
         $('.toc')?.remove()
@@ -238,7 +239,7 @@ async function editDoc(id, data) {
   next.append(mount)
   article.replaceWith(next)
   try {
-    doc = await openDocument({ id, mount, data, meta: $('.article-meta', article)?.textContent ?? wordsOf(data), saver, onTitle: rename, onPage: (text, blank) => importPage(id, text, blank, saver) })
+    doc = await openDocument({ id, mount, data, meta: data.byline, saver, onTitle: rename, onPage: (text, blank) => importPage(id, text, blank, saver) })
   } catch (err) {
     next.replaceWith(article)
     saver.close()
@@ -299,6 +300,7 @@ async function editFree(id, data) {
     collect: () => ({ html: data.html, changes, ...(name === undefined ? {} : { title: name }) }),
     saved(result) {
       if (document.activeElement !== title) rename(result.title)
+      $('#bar-people').innerHTML = result.avatars
       document.dispatchEvent(new CustomEvent('doc:saved', { detail: result }))
     },
   })

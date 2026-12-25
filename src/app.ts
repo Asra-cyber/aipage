@@ -4,10 +4,10 @@ import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { bearer, type Env, privateApi, publicApi } from './api.ts'
-import { Auth, LOGIN_SECONDS, safeNext, SESSION_SECONDS } from './auth.ts'
+import { Auth, GUEST, LOGIN_SECONDS, safeNext, SESSION_SECONDS } from './auth.ts'
 import { DEFAULT_URL } from './cli/client.ts'
 import { canonicalUrl, canSetupInBrowser, type Config, isConfigured, isTrustedHost, saveCredentials } from './config.ts'
-import type { Doc, Store } from './db.ts'
+import type { Store } from './db.ts'
 import { ApiError } from './errors.ts'
 import { CLI_PACKAGE, IMPORT_MAP, LIBRARIES, linkedHead, PUBLIC_DIR, standalonePage, VENDOR } from './export.ts'
 import { AuthExpiredError, RateLimiter } from './feishu/http.ts'
@@ -22,12 +22,14 @@ import { STYLES, TEMPLATES, templateSource } from './free/presets.ts'
 import { extensionOf, fileResponse } from './lib/files.ts'
 import { Library } from './library.ts'
 import { MAX_FILE_BYTES } from './media.ts'
+import { allows, type Role } from './sharing.ts'
 import { VERSION } from './version.ts'
 import { detailPage } from './views/detail.ts'
 import { homePage } from './views/home.ts'
 import type { Theme } from './views/layout.ts'
-import { devicePage, loginPage, setupPage, waitingPage } from './views/login.ts'
+import { devicePage, loginPage, missingPage, setupPage, waitingPage } from './views/login.ts'
 import { aiPage, templatesPage } from './views/pages.ts'
+import { detailsPanel, historyPanel, visitsPanel } from './views/panels.ts'
 
 const CSP = [
   "default-src 'self'",
@@ -119,7 +121,8 @@ export function createApp(config: Config, store: Store): Hono<Env> {
       return isApi ? c.json({ error: { code: err.code, message: err.message, hint: err.hint, ...err.detail } }, err.status) : c.text(err.message, err.status)
     }
     if (err instanceof AuthExpiredError) {
-      return isApi ? c.json({ error: { code: 'AUTH_REQUIRED', message: err.message } }, 401) : showLogin(c, 400, '/', err.message)
+      if (isApi) return c.json({ error: { code: 'AUTH_REQUIRED', message: err.message } }, 401)
+      return showLogin(c, 400, c.req.path.startsWith('/d/') ? c.req.path : '/', err.message)
     }
     if (isApi && err instanceof SyntaxError) return c.json({ error: { code: 'INVALID_ARGUMENT', message: '请求内容不是合法的 JSON' } }, 400)
     console.error(`[${c.req.method} ${c.req.path}]`, err)
@@ -202,13 +205,20 @@ export function createApp(config: Config, store: Store): Hono<Env> {
   // 安装包里没有私密内容，npm 下载时也不带登录信息
   app.get('/cli/aipage.tgz', (c) => fileResponse(CLI_PACKAGE, c.req.raw, { 'cache-control': 'no-store' }))
 
+  /** 公开的文档不登录也能看。只放行到按 id 打开文档的地方，能看什么由 library.access 决定 */
+  const guestOf = (id: string | undefined) => (id && library.isPublic(id) ? GUEST : undefined)
+
   // ── 接口，网页和命令行共用 ──
   app.route('/api/v1', publicApi(config, auth, VERSION))
   app.use('/api/v1/*', async (c, next) => {
-    const viewer = auth.viewer(bearer(c.req.header('authorization')) ?? getCookie(c, 'session'))
+    const token = bearer(c.req.header('authorization'))
+    const shared = c.req.method === 'GET' ? c.req.path.match(/^\/api\/v1\/documents\/([^/]+)\/export$/)?.[1] : undefined
+    const viewer = auth.viewer(token ?? getCookie(c, 'session')) ?? guestOf(shared)
     if (!viewer) throw new AuthExpiredError('尚未登录或登录已过期')
     c.set('viewer', viewer)
-    await library.welcome(viewer)
+    // 浏览器的写请求都带 Origin，命令行不带
+    c.set('via', token || !c.req.header('origin') ? 'cli' : 'web')
+    if (!viewer.guest) await library.welcome(viewer)
     await (/\/files$/.test(c.req.path) ? upload : normal)(c, next)
     if (!c.res.headers.has('cache-control')) c.res.headers.set('cache-control', 'private, no-store')
   })
@@ -221,15 +231,17 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     throw new ApiError(404, 'NOT_FOUND', '接口不存在')
   })
 
+  const toLogin = (c: Context) => {
+    const { pathname, search } = new URL(c.req.url)
+    return c.redirect(pathname === '/' ? '/login' : `/login?next=${encodeURIComponent(pathname + search)}`)
+  }
+
   // ── 网页。本机使用时不要求登录 ──
   app.use(async (c, next) => {
-    const viewer = auth.viewer(getCookie(c, 'session'))
-    if (!viewer) {
-      const { pathname, search } = new URL(c.req.url)
-      return c.redirect(pathname === '/' ? '/login' : `/login?next=${encodeURIComponent(pathname + search)}`)
-    }
+    const viewer = auth.viewer(getCookie(c, 'session')) ?? guestOf(c.req.path.match(/^\/d\/([^/]+)/)?.[1])
+    if (!viewer) return toLogin(c)
     c.set('viewer', viewer)
-    await library.welcome(viewer)
+    if (!viewer.guest) await library.welcome(viewer)
     await next()
     if (!c.res.headers.has('cache-control')) c.res.headers.set('cache-control', 'private, no-cache')
   })
@@ -249,7 +261,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
 
   app.get('/', (c) => {
     const viewer = c.get('viewer')
-    return c.html(homePage({ viewer, docs: store.docs(viewer.owner), settings: store.settings(viewer.owner), theme: themeOf(c), timeZone: config.timeZone }))
+    return c.html(homePage({ viewer, docs: store.docs(viewer.owner).map((d) => ({ ...d, share: library.shareOf(d) })), settings: store.settings(viewer.owner), theme: themeOf(c), timeZone: config.timeZone }))
   })
 
   app.get('/ai', (c) =>
@@ -279,47 +291,80 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     return c.html(standalonePage(doc.title, article, tocOf(doc.blocks, doc.roots), linkedHead(article.features, doc.palette), themeOf(c)))
   })
 
-  const docOf = (c: Context<Env>): Doc | undefined => store.doc(c.get('viewer').owner, c.req.param('id') ?? '')
+  /** 文档的各个页面。默认只有所有者可以打开，对别人开放的要写明 need */
+  app.use('/d/*', async (c, next) => {
+    try {
+      await next()
+    } finally {
+      c.res.headers.set('x-robots-tag', 'noindex')
+    }
+  })
+  const openDoc = async (c: Context<Env>, need: Role = 'owner') => {
+    const found = await library.access(c.get('viewer'), c.req.param('id') ?? '')
+    return found && allows(found.role, need) ? found : undefined
+  }
 
   app.get('/d/:id', (c) => c.redirect(`/d/${encodeURIComponent(c.req.param('id'))}/`, 301))
 
   app.get('/d/:id/', async (c) => {
-    const doc = docOf(c)
-    if (!doc) return c.redirect('/')
     const viewer = c.get('viewer')
-    const article = doc.mode === 'feishu' ? await library.article(doc, { lines: true }) : undefined
+    const found = await openDoc(c, 'reader')
+    if (!found) return c.html(missingPage({ theme: themeOf(c) }), 404)
+    const { doc, role } = found
+    library.recordVisit(doc, viewer)
+    const article = doc.mode === 'feishu' ? await library.article(doc, { lines: !found.guest }) : undefined
     return c.html(
       detailPage({
-        viewer, doc, docs: store.docs(viewer.owner), theme: themeOf(c), railClosed: getCookie(c, 'rail') === 'closed', tocClosed: getCookie(c, 'toc') === 'closed', timeZone: config.timeZone,
+        viewer, doc, role, comments: !found.guest, docs: viewer.guest ? [] : store.docs(viewer.owner), people: library.people(doc, viewer), share: library.shareOf(doc), shareLimit: config.shareLimit, local: auth.local, url: `${config.baseUrl}/d/${doc.id}/`,
+        theme: themeOf(c), railClosed: getCookie(c, 'rail') === 'closed', tocClosed: getCookie(c, 'toc') === 'closed', timeZone: config.timeZone,
         article,
       }),
     )
   })
 
-  /** 单独的网页，用于全屏查看、缩略图，以及自由排版的显示和编辑 */
-  app.get('/d/:id/raw', async (c) => {
-    const doc = docOf(c)
-    if (!doc) return c.notFound()
-    const thumb = c.req.query('thumb') !== undefined
-    const edit = c.req.query('edit') !== undefined
-    const review = !edit && !thumb && c.req.query('review') !== undefined
-    if (doc.mode === 'free') {
-      return freeHtml(c, await library.freePage(doc, {
-        edit, lines: review,
-        extraHead: thumb ? THUMB_CSS : (edit ? FREE_EDIT : '') + FREE_PREVIEW + (review ? '<script src="/static/marker.js" data-frame></script>' : ''),
-        mermaid: thumb ? '' : `<script src="/static/mermaid.min.js"></script><script>${MERMAID_START}</script>`,
-      }))
-    }
-    const article = await library.article(doc)
-    return c.html(standalonePage(article.inspection.title, article, article.inspection.toc, linkedHead(article.features, article.inspection.style, thumb), themeOf(c)))
+  // 右上角菜单里的面板
+  app.get('/d/:id/details', async (c) => {
+    const viewer = c.get('viewer')
+    const found = await openDoc(c, 'reader')
+    if (!found) return c.notFound()
+    return c.html(detailsPanel({ ...found, share: library.shareOf(found.doc), people: library.people(found.doc, viewer), local: auth.local, guest: Boolean(viewer.guest), timeZone: config.timeZone }))
+  })
+  app.get('/d/:id/history', async (c) => {
+    const found = await openDoc(c)
+    return found ? c.html(historyPanel({ doc: found.doc, revisions: library.revisions(found.doc), personOf: (id) => library.person(id), timeZone: config.timeZone })) : c.notFound()
+  })
+  app.get('/d/:id/visits', async (c) => {
+    const found = await openDoc(c)
+    return found ? c.html(visitsPanel({ visits: store.visits(found.doc.id), personOf: (id) => library.person(id), timeZone: config.timeZone })) : c.notFound()
   })
 
-  app.get('/d/:id/assets/:file{[\\w-]+\\.\\w+}', (c) => {
-    const doc = docOf(c)
-    if (!doc) return c.notFound()
+  /** 单独的网页，用于全屏查看、缩略图、旧版本的预览，以及自由排版的显示和编辑 */
+  app.get('/d/:id/raw', async (c) => {
+    const { edit, thumb, revision, review } = c.req.query()
+    const found = await openDoc(c, revision !== undefined ? 'owner' : edit !== undefined ? 'editor' : 'reader')
+    const shown = found && (revision === undefined ? { doc: found.doc } : library.revision(found.doc, Number(revision)))
+    if (!shown) return c.notFound()
+    const { doc, files } = { files: undefined, ...shown }
+    const small = thumb !== undefined
+    if (doc.mode === 'free') {
+      const editing = edit !== undefined
+      const marking = review !== undefined && !editing && !small && revision === undefined && !found.guest
+      return freeHtml(c, await library.freePage(doc, {
+        files, edit: editing, lines: marking,
+        extraHead: small ? THUMB_CSS : (editing ? FREE_EDIT : '') + FREE_PREVIEW + (marking ? '<script src="/static/marker.js" data-frame></script>' : ''),
+        mermaid: small ? '' : `<script src="/static/mermaid.min.js"></script><script>${MERMAID_START}</script>`,
+      }))
+    }
+    const article = await library.article(doc, { files })
+    return c.html(standalonePage(article.inspection.title, article, article.inspection.toc, linkedHead(article.features, article.inspection.style, small), themeOf(c)))
+  })
+
+  app.get('/d/:id/assets/:file{[\\w-]+\\.\\w+}', async (c) => {
+    const found = await openDoc(c, 'reader')
+    if (!found) return c.notFound()
     const file = c.req.param('file')
     const ext = extensionOf(file)
-    return fileResponse(join(library.assetDir(doc.id), file), c.req.raw, {
+    return fileResponse(join(library.assetDir(found.doc.id), file), c.req.raw, {
       // 附件来自文档，不能让其中的脚本以本站身份执行。PDF 阅读器在 sandbox 下无法工作，它本身不执行页面脚本
       ...(ext === 'pdf' ? {} : { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" }),
       ...(INLINE_TYPES.has(ext) ? {} : { 'content-disposition': 'attachment', 'content-type': 'application/octet-stream' }),

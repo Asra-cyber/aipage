@@ -33,6 +33,7 @@ const HELP = `aipage ${VERSION}：写出和飞书文档一样的 HTML，并转�
   reply <评论 ID> <说明>     改完后回复，说明改了什么
 
 管理
+  share <ID> <范围>          设置谁能打开，--edit 允许编辑
   list                       列出文档
   get <ID>                   取回 HTML 源码
   open [ID]                  在浏览器中打开
@@ -99,7 +100,8 @@ problems 列出排版问题和源码行号：流程图没画出来、图里的�
 `,
   comments: `aipage comments <文件或 ID> [--wait] [--timeout 秒]
 
-取回用户在网页上圈出来、并且点了“交给 AI”的意见。每条有 id、quote（圈中的原文）、where、lines（行号）、source（那一段源码）和 notes（往来的话，按时间排列）。
+取回用户在网页上圈出来、并且点了“交给 AI”的意见。每条有 id、quote（圈中的原文）、where、lines（行号）、source（那一段源码）和 notes（往来的话，按时间排列，同事写的带有 name）。
+只有文档的作者可以取。同事的评论，作者看过并交给 AI 之后才会出现在这里。
   --wait           没有意见时一直等，直到用户点“交给 AI”
   --timeout 秒     最长等多久，默认 1800
 
@@ -123,6 +125,14 @@ finished 为 true 表示用户没有别的意见了。stale 为 true 表示网�
   export: `aipage export <文件或 ID> [-o 路径] [--force]
 
 导出一个独立的 HTML 文件，图片、样式和脚本都在里面。默认以标题命名，存到当前目录。
+`,
+  share: `aipage share <ID> <private|members> [--edit]
+
+设置拿到链接的人能不能打开。
+  private    只有自己
+  members    能登录这个服务的人可以看，加上 --edit 可以编辑
+
+公开到互联网（不用登录就能看）要由人在网页上确认：打开文档，点右上角的「分享」。
 `,
   list: `aipage list [--query 关键词] [--mode feishu|free]
 `,
@@ -177,7 +187,7 @@ interface Task {
   where: string
   lines: number[]
   source: string
-  notes: { author: 'user' | 'ai'; text: string; at: string }[]
+  notes: { author: 'user' | 'ai'; name?: string; text: string; at: string }[]
 }
 interface Tasks {
   id: string
@@ -211,7 +221,7 @@ function parse() {
         help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, json: { type: 'boolean' }, url: { type: 'string' },
         template: { type: 'string' }, mode: { type: 'string' }, style: { type: 'string' }, palette: { type: 'string' }, id: { type: 'string' }, new: { type: 'boolean' },
         force: { type: 'boolean' }, folder: { type: 'string' }, wait: { type: 'boolean' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
-        output: { type: 'string', short: 'o' }, width: { type: 'string' }, dark: { type: 'boolean' }, query: { type: 'string' }, yes: { type: 'boolean' }, use: { type: 'string' }, 'dry-run': { type: 'boolean' }, sources: { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
+        output: { type: 'string', short: 'o' }, width: { type: 'string' }, dark: { type: 'boolean' }, query: { type: 'string' }, yes: { type: 'boolean' }, edit: { type: 'boolean' }, use: { type: 'string' }, 'dry-run': { type: 'boolean' }, sources: { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
       },
     })
   } catch (err) {
@@ -470,7 +480,7 @@ const COMMANDS: Record<string, () => Promise<void>> = {
       : result.drafts ? `用户还有 ${result.drafts} 条没有交给 AI，请用户在网页上点“交给 AI”` : '没有待处理的意见'
     const lines = result.comments.flatMap((t) => [
       `${t.id}  ${t.where}${t.lines.length ? `，第 ${t.lines.join('–')} 行` : ''}${t.quote ? `：「${t.quote.replace(/\s+/g, ' ').slice(0, 60)}」` : ''}`,
-      ...t.notes.map((n) => `          ${n.author === 'ai' ? 'AI：' : ''}${n.text.replaceAll('\n', '\n          ')}`),
+      ...t.notes.map((n) => `          ${n.author === 'ai' ? 'AI：' : n.name ? `${n.name}：` : ''}${n.text.replaceAll('\n', '\n          ')}`),
     ])
     print({ ...result, next }, [...lines, next].join('\n'))
   },
@@ -498,6 +508,13 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     if (path === '-') return void process.stdout.write(body)
     const file = writeOutput(extname(path) ? path : `${path}.html`, body)
     print({ file, size: body.byteLength }, `已导出 ${file}`)
+  },
+
+  async share() {
+    const [id, share] = args
+    if (!id || !share || args.length > 2) throw new CliError('INVALID_ARGUMENT', '需要指定文档 ID，以及 private 或 members', 'aipage share --help')
+    const doc = await client.json<Doc & { share: string; can_edit: boolean }>('PUT', docPath(id, '/share'), { share, can_edit: Boolean(flags.edit) })
+    print(doc, `《${doc.title}》${doc.share === 'private' ? '只有你能打开' : `已分享，能登录这个服务的人可以${doc.can_edit ? '编辑' : '查看'}`}\n${doc.web_url}`)
   },
 
   async list() {
