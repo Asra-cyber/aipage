@@ -239,6 +239,11 @@ describe('检查', () => {
     const d = parse(`<table>${'<tr><td>1</td><td>2</td></tr>'.repeat(300)}</table>`)
     assert.match(d.messages[0]!, /error:表格内容太多/)
   })
+  it('分栏必须一次写完，画板超过单次上限时在检查时就指出', () => {
+    const grid = (n: number) => parse(`<grid><column>${'<whiteboard>graph LR</whiteboard>'.repeat(n)}</column><column><p>右</p></column></grid>`).messages
+    assert.deepEqual(grid(5), [])
+    assert.match(grid(6)[0]!, /error:一个分栏里最多 5 个画板/)
+  })
   it('跳转目标不存在时提醒', () => {
     assert.match(parse('<h1 id="a">甲</h1><p><a href="#b">跳</a></p>').messages[0]!, /没有 id 为「b」的标题/)
   })

@@ -289,7 +289,7 @@ export function mockFeishu(options: MockOptions = {}) {
     const byId = new Map(descendants.map((d) => [d.block_id, d]))
     check(byId.size === descendants.length, 1770019, '临时 ID 重复')
     const count = (type: number) => descendants.filter((d) => d.block_type === type).length
-    check(count(27) <= 20 && count(30) <= 5 && count(18) <= 5, 1770035, '单次资源数量超限')
+    check(count(27) <= 20 && count(43) <= 5 && count(30) <= 5 && count(18) <= 5, 1770035, '单次资源数量超限')
 
     const relations: object[] = []
     const visit = (id: string, parentId: string): MockBlock => {

@@ -17,6 +17,8 @@ export const UNTITLED = '未命名文档'
 /** 创建嵌套块接口单次最多 1000 个块；表格和分栏必须在一次请求里建完 */
 export const MAX_REQUEST_BLOCKS = 1000
 export const MAX_REQUEST_IMAGES = 20
+/** 官方文档没有写，来自对真实接口的测试：5 个能写入，6 个报 1770035 */
+export const MAX_REQUEST_BOARDS = 5
 const PAGE_WIDTH = 820
 
 export const INLINE = new Set([
@@ -867,6 +869,9 @@ class Parser {
     }
     if (all.filter((b) => b.block_type === Type.Image).length > MAX_REQUEST_IMAGES) {
       this.report('error', line, `一个${name}里最多 ${MAX_REQUEST_IMAGES} 张图片`, '拆成几个')
+    }
+    if (all.filter((b) => b.block_type === Type.Board).length > MAX_REQUEST_BOARDS) {
+      this.report('error', line, `一个${name}里最多 ${MAX_REQUEST_BOARDS} 个画板`, '拆成几个')
     }
   }
 }

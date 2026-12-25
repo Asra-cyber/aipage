@@ -129,6 +129,17 @@ describe('转成飞书文档', () => {
     assert.ok(text.includes('文件太大，没有包含在这个网页里') && text.length < 200_000)
   })
 
+  it('画板超过单次上限时分批写入，顺序不变', async () => {
+    const calls = t.mock.calls.length
+    const { cloud, blocks } = await convert(Array.from({ length: 12 }, (_, i) => `<p>第${i}张</p><whiteboard>graph LR\n  A${i} --> B</whiteboard>`).join(''))
+    assert.ok(!cloud.notes?.length)
+    assert.equal(t.mock.calls.slice(calls).filter((c) => /^POST .*\/descendant$/.test(c)).length, 3)
+    assert.deepEqual(
+      blocks.map((b) => b.text?.elements[0].text_run.content ?? t.mock.boards.get(b.board.token)!.code.match(/A\d+/)![0]),
+      Array.from({ length: 12 }, (_, i) => [`第${i}张`, `A${i}`]).flat(),
+    )
+  })
+
   it('单张图片失败不影响其他内容', async () => {
     t.mock.broken.add('medias/upload_all')
     try {

@@ -1,7 +1,7 @@
 import { colorFlowchart } from '../format/diagram.ts'
 import { type Palette, paintSvg, paletteOf } from '../format/palettes.ts'
 import { walk } from '../format/text.ts'
-import { MAX_REQUEST_BLOCKS, MAX_REQUEST_IMAGES } from '../format/parse.ts'
+import { MAX_REQUEST_BLOCKS, MAX_REQUEST_BOARDS, MAX_REQUEST_IMAGES } from '../format/parse.ts'
 import type { BaseData, Block, CloudDoc, Diagram, Local, FieldValue, SheetData, TextBody, TextElement, TextStyle } from '../format/types.ts'
 import { TEXT_KEYS, Type } from '../format/types.ts'
 import type { FeishuApi, FieldSpec, RemoteBlock } from './api.ts'
@@ -44,12 +44,12 @@ export interface PublishResult {
   snapshot: Snapshot | undefined
 }
 
-/** 单次创建嵌套块的资源上限（开放平台错误码 1770035 的说明） */
+/** 单次创建嵌套块的资源上限（开放平台错误码 1770035 的说明，其中没有写画板） */
 const LIMITS: Record<string, number> = {
-  blocks: MAX_REQUEST_BLOCKS, image: MAX_REQUEST_IMAGES, file: 200, sheet: 5, base: 5, chat: 200, user: 200, doc: 200,
+  blocks: MAX_REQUEST_BLOCKS, image: MAX_REQUEST_IMAGES, board: MAX_REQUEST_BOARDS, file: 200, sheet: 5, base: 5, chat: 200, user: 200, doc: 200,
 }
 const COUNTED: Record<number, string> = {
-  [Type.Image]: 'image', [Type.File]: 'file', [Type.Sheet]: 'sheet', [Type.Bitable]: 'base', [Type.ChatCard]: 'chat',
+  [Type.Image]: 'image', [Type.Board]: 'board', [Type.File]: 'file', [Type.Sheet]: 'sheet', [Type.Bitable]: 'base', [Type.ChatCard]: 'chat',
 }
 /** 电子表格创建时最多 9 行 9 列，之后再扩展 */
 const SHEET_START = 9
