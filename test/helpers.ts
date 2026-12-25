@@ -6,7 +6,7 @@ import { serve } from '@hono/node-server'
 import { createApp } from '../src/app.ts'
 import { loadConfig } from '../src/config.ts'
 import { Store } from '../src/db.ts'
-import { CLIENT, mockFeishu, type MockOptions } from './mock-feishu.ts'
+import { CLIENT, mockFeishu, type MockOptions, type MockUser } from './mock-feishu.ts'
 
 export const LOCAL = 'http://localhost:3780'
 export const HOSTED = 'http://platform.test'
@@ -43,39 +43,44 @@ export async function setup(options: MockOptions = {}, env: Record<string, strin
   const store = new Store(join(config.dataDir, 'library.db'))
   app = createApp(config, store)
 
-  /** 带 Cookie 的浏览器 */
-  const jar = new Map<string, string>()
-  const request = async (path: string, init: RequestInit = {}) => {
-    const headers = new Headers(init.headers)
-    if (jar.size) headers.set('cookie', [...jar].map(([k, v]) => `${k}=${v}`).join('; '))
-    if (init.method && !headers.has('origin')) headers.set('origin', base)
-    if (!headers.has('host')) headers.set('host', new URL(base).host)
-    const res = await app!.request(base + path, { ...init, headers })
-    for (const line of res.headers.getSetCookie()) {
-      const [, name, value] = line.match(/^([^=]+)=([^;]*)/)!
-      if (value) jar.set(name!, value)
-      else jar.delete(name!)
+  /** 带 Cookie 的浏览器。每个都是独立的一份，用来模拟不同的人 */
+  const browser = () => {
+    const jar = new Map<string, string>()
+    const request = async (path: string, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers)
+      if (jar.size) headers.set('cookie', [...jar].map(([k, v]) => `${k}=${v}`).join('; '))
+      if (init.method && !headers.has('origin')) headers.set('origin', base)
+      if (!headers.has('host')) headers.set('host', new URL(base).host)
+      const res = await app!.request(base + path, { ...init, headers })
+      for (const line of res.headers.getSetCookie()) {
+        const [, name, value] = line.match(/^([^=]+)=([^;]*)/)!
+        if (value) jar.set(name!, value)
+        else jar.delete(name!)
+      }
+      return res
     }
-    return res
+    const login = async (next = '/', user?: MockUser) => {
+      if (user) mock.signIn(user)
+      const start = await request(`/auth/login?next=${encodeURIComponent(next)}`)
+      const consent = await fetch(start.headers.get('location')!, { redirect: 'manual' })
+      const back = new URL(consent.headers.get('location')!)
+      return request(back.pathname + back.search)
+    }
+    const api = async (method: string, path: string, body?: unknown, init: RequestInit = {}) => {
+      const res = await request(`/api/v1${path}`, { ...init, method, body: body instanceof Uint8Array ? (body as Uint8Array<ArrayBuffer>) : body === undefined ? undefined : JSON.stringify(body) })
+      const text = await res.text()
+      let json: any
+      try {
+        json = JSON.parse(text)
+      } catch {
+        // 不是 JSON 的响应用 text 检查
+      }
+      return { status: res.status, headers: res.headers, text, json, error: json?.error }
+    }
+    return { jar, request, login, api }
   }
-  const login = async (next = '/') => {
-    const start = await request(`/auth/login?next=${encodeURIComponent(next)}`)
-    const consent = await fetch(start.headers.get('location')!, { redirect: 'manual' })
-    const back = new URL(consent.headers.get('location')!)
-    return request(back.pathname + back.search)
-  }
+  const { jar, request, login, api } = browser()
 
-  const api = async (method: string, path: string, body?: unknown) => {
-    const res = await request(`/api/v1${path}`, { method, body: body instanceof Uint8Array ? (body as Uint8Array<ArrayBuffer>) : body === undefined ? undefined : JSON.stringify(body) })
-    const text = await res.text()
-    let json: any
-    try {
-      json = JSON.parse(text)
-    } catch {
-      // 不是 JSON 的响应用 text 检查
-    }
-    return { status: res.status, headers: res.headers, text, json, error: json?.error }
-  }
   /** 转成飞书文档并等待结束 */
   const publish = async (id: string, options: object = {}) => {
     const started = await api('POST', `/documents/${id}/publish`, options)
@@ -104,7 +109,7 @@ export async function setup(options: MockOptions = {}, env: Record<string, strin
     })
 
   return {
-    app, mock, config, store, jar, base, home, request, login, api, publish, cli,
+    app, mock, config, store, jar, base, home, browser, request, login, api, publish, cli,
     url: `http://127.0.0.1:${platform.port}`,
     close() {
       feishu.close()

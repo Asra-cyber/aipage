@@ -1,4 +1,4 @@
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 import type { Auth, Viewer } from './auth.ts'
 import { type Config, isConfigured } from './config.ts'
 import type { Doc, Settings, Store } from './db.ts'
@@ -15,12 +15,15 @@ import type { FreeChanges } from './free/edit.ts'
 import { STYLES, styleCss, TEMPLATES, templateSource } from './free/presets.ts'
 import { guide } from './guide.ts'
 import type { Edit, Inspection, Library } from './library.ts'
+import { allows, type Role, SHARES } from './sharing.ts'
+import { avatars, byline } from './views/people.ts'
 
-export type Env = { Variables: { viewer: Viewer } }
+export type Env = { Variables: { viewer: Viewer; via: 'web' | 'cli' } }
 
 const iso = (ms: number) => (ms ? new Date(ms).toISOString() : null)
 
-export const summary = (d: Doc, baseUrl: string) => ({
+/** 转成飞书文档是所有者自己的事，链接和状态不给别人看 */
+export const summary = (d: Doc, baseUrl: string, role: Role = 'owner') => ({
   id: d.id,
   title: d.title,
   mode: d.mode,
@@ -30,7 +33,10 @@ export const summary = (d: Doc, baseUrl: string) => ({
   excerpt: d.excerpt,
   created_at: iso(d.created_at),
   updated_at: iso(d.updated_at),
-  cloud: {
+  role,
+  share: d.share,
+  can_edit: d.can_edit,
+  cloud: role !== 'owner' ? { state: 'none' } : {
     state: d.cloud_state || 'none',
     ...(d.cloud_url ? { url: d.cloud_url, outdated: d.cloud_source_at !== d.updated_at } : {}),
     ...(d.cloud_state === 'publishing' ? { stage: d.cloud_stage, progress: d.cloud_progress } : {}),
@@ -75,20 +81,24 @@ export function publicApi(config: Config, auth: Auth, version: string) {
 
 export function privateApi(config: Config, store: Store, library: Library) {
   const api = new Hono<Env>()
-  const find = (viewer: Viewer, id: string): Doc => {
-    const doc = store.doc(viewer.owner, id)
-    if (!doc) throw new ApiError(404, 'NOT_FOUND', `没有找到文档「${id}」`, '用 aipage list 查看已有文档')
-    return doc
+  /** 按 id 打开文档。默认只有所有者可以，对别人开放的接口要写明 need */
+  const open = async (c: Context<Env>, need: Role = 'owner') => {
+    const id = c.req.param('id')!
+    const found = await library.access(c.get('viewer'), id)
+    if (!found) throw new ApiError(404, 'NOT_FOUND', `没有找到文档「${id}」`, '用 aipage list 查看已有文档。别人的文档要先分享给你')
+    if (!allows(found.role, need)) throw new ApiError(403, 'FORBIDDEN', need === 'owner' ? '只有文档的作者可以这样做' : '你只能查看这篇文档', need === 'owner' ? undefined : '请作者在「分享」里开启编辑')
+    return found
   }
+  const find = async (c: Context<Env>, need?: Role): Promise<Doc> => (await open(c, need)).doc
   const htmlFrom = async (body: Promise<unknown>) => {
     const { html, ...rest } = ((await body) ?? {}) as Record<string, unknown>
     if (typeof html !== 'string' || !html.trim()) throw new ApiError(400, 'INVALID_ARGUMENT', '缺少 HTML 内容')
     return { html, rest }
   }
   /** files 里带上已有文件的摘要，命令行据此只上传新增和改过的 */
-  const saved = (doc: Doc, inspection: Inspection) => {
+  const saved = (doc: Doc, inspection: Inspection, role?: Role) => {
     const have = new Map(store.assets(doc.id).map((a) => [a.ref, a.file.split('.')[0]]))
-    return { ...summary(doc, config.baseUrl), ...verdict(inspection.problems), files: inspection.files.map((ref) => ({ ref, hash: have.get(ref) ?? null })) }
+    return { ...summary(doc, config.baseUrl, role), ...verdict(inspection.problems), files: inspection.files.map((ref) => ({ ref, hash: have.get(ref) ?? null })) }
   }
 
   api.get('/me', (c) => {
@@ -153,54 +163,74 @@ export function privateApi(config: Config, store: Store, library: Library) {
   /** key 标识来源文件，相同时更新原来的文档 */
   api.post('/documents', async (c) => {
     const { html, rest } = await htmlFrom(c.req.json())
-    const { doc, inspection } = await library.save(c.get('viewer'), html, { key: typeof rest.key === 'string' ? rest.key : '' })
+    const { doc, inspection } = await library.save(c.get('viewer'), html, { key: typeof rest.key === 'string' ? rest.key : '', via: c.get('via') })
     return c.json(saved(doc, inspection))
   })
 
-  api.get('/documents/:id', (c) => {
-    const doc = find(c.get('viewer'), c.req.param('id'))
+  api.get('/documents/:id', async (c) => {
+    const { doc, role } = await open(c, 'editor')
     const { toc, ...inspection } = library.inspect(doc.html)
-    return c.json({ ...saved(doc, { ...inspection, toc }), toc })
+    return c.json({ ...saved(doc, { ...inspection, toc }, role), toc })
   })
 
   api.put('/documents/:id', async (c) => {
     const { html } = await htmlFrom(c.req.json())
-    const { doc, inspection } = await library.save(c.get('viewer'), html, { id: c.req.param('id') })
-    return c.json(saved(doc, inspection))
+    const { doc: before, role } = await open(c, 'editor')
+    const { doc, inspection } = await library.save(c.get('viewer'), html, { doc: before, via: c.get('via') })
+    return c.json(saved(doc, inspection, role))
+  })
+
+  /** 分享范围和是否可以编辑。公开到互联网要由人在网页上确认，命令行多半是 AI 在用，不能设 */
+  api.put('/documents/:id/share', async (c) => {
+    const { share, can_edit } = await c.req.json<{ share?: string; can_edit?: boolean }>()
+    const next = SHARES.find((s) => s === share)
+    if (!next) throw new ApiError(400, 'INVALID_ARGUMENT', `没有分享范围「${share}」`, `可选 ${SHARES.join('、')}`)
+    const doc = await find(c)
+    if (next === 'public' && doc.share !== 'public' && c.get('via') === 'cli') {
+      throw new ApiError(403, 'NEEDS_PERSON', '公开到互联网要由人在网页上确认', `打开 ${config.baseUrl}/d/${doc.id}/ ，点「分享」`)
+    }
+    return c.json(summary(library.setShare(doc, next, can_edit === true), config.baseUrl))
+  })
+
+  api.post('/documents/:id/restore', async (c) => {
+    const { revision } = await c.req.json<{ revision?: number }>()
+    return c.json(summary(await library.restore(c.get('viewer'), await find(c), Number(revision)), config.baseUrl))
   })
 
   api.put('/documents/:id/palette', async (c) => {
     const { palette } = await c.req.json<{ palette?: string }>()
-    const doc = await library.setPalette(c.get('viewer'), find(c.get('viewer'), c.req.param('id')), paletteFrom(palette))
-    return c.json(summary(doc, config.baseUrl))
+    const { doc, role } = await open(c, 'editor')
+    return c.json(summary(await library.setPalette(c.get('viewer'), doc, paletteFrom(palette)), config.baseUrl, role))
   })
 
   api.put('/documents/:id/style', async (c) => {
     const { style } = await c.req.json<{ style?: string }>()
-    const doc = await library.setStyle(c.get('viewer'), find(c.get('viewer'), c.req.param('id')), styleOf(style))
-    return c.json(summary(doc, config.baseUrl))
+    const { doc, role } = await open(c, 'editor')
+    return c.json(summary(await library.setStyle(c.get('viewer'), doc, styleOf(style)), config.baseUrl, role))
   })
 
   /** 在飞书文档和自由排版之间切换。lost 是没能带过去的内容 */
   api.post('/documents/:id/mode', async (c) => {
     const { mode, style, palette, use } = await c.req.json<Record<string, unknown>>()
     if (use !== undefined && use !== 'content' && use !== 'layout') throw new ApiError(400, 'INVALID_ARGUMENT', `use 不能是「${use}」`, '可选 content（按现在的内容重新排版）、layout（用原来的版面）')
-    const { doc, lost } = await library.switchMode(c.get('viewer'), find(c.get('viewer'), c.req.param('id')), modeOf(mode), { style: styleOf(style), palette: paletteFrom(palette), use })
+    const { doc, lost } = await library.switchMode(c.get('viewer'), await find(c), modeOf(mode), { style: styleOf(style), palette: paletteFrom(palette), use })
     return c.json({ ...summary(doc, config.baseUrl), lost })
   })
 
   // ── 在网页上编辑 ──
 
-  /** 编辑器需要跟着变的部分：目录、问题和字数 */
-  const around = (doc: Doc, inspection: Inspection) => ({
-    ...summary(doc, config.baseUrl), problems: library.locate(inspection), toc: inspection.toc, toc_html: tocNav(inspection.toc)?.value ?? '',
+  /** 编辑器需要跟着变的部分：作者和协作者、目录、问题 */
+  const around = (doc: Doc, role: Role, viewer: Viewer, inspection: Inspection) => ({
+    ...summary(doc, config.baseUrl, role), byline: byline(doc, library.people(doc, viewer), config.timeZone).value, avatars: avatars(library.people(doc, viewer)).value, problems: library.locate(inspection), toc: inspection.toc, toc_html: tocNav(inspection.toc)?.value ?? '',
   })
 
-  api.get('/documents/:id/content', (c) => {
-    const doc = find(c.get('viewer'), c.req.param('id'))
-    if (doc.mode === 'free') return c.json({ ...summary(doc, config.baseUrl), html: doc.html })
+  api.get('/documents/:id/content', async (c) => {
+    const { doc, role } = await open(c, 'editor')
+    const viewer = c.get('viewer')
+    const recent = library.recentEditor(doc, viewer) ?? null
+    if (doc.mode === 'free') return c.json({ ...summary(doc, config.baseUrl, role), recent, html: doc.html })
     const { inspection, ...rest } = library.editable(doc)
-    return c.json({ ...around(doc, inspection), ...rest })
+    return c.json({ ...around(doc, role, viewer, inspection), recent, ...rest })
   })
 
   /** 自动保存。base 是上一次拿到的 updated_at，用来发现别处的修改 */
@@ -213,14 +243,15 @@ export function privateApi(config: Config, store: Store, library: Library) {
     if (Array.isArray(content) && typeof title === 'string') edit = { title, content: content as EditNode[] }
     else if (typeof html === 'string' && changes && typeof changes === 'object') edit = { html, changes: changes as FreeChanges, title: typeof title === 'string' ? title : undefined }
     else throw new ApiError(400, 'INVALID_ARGUMENT', '需要 title 和 content，或者 html 和 changes')
-    const { doc, inspection } = await library.saveEdit(c.get('viewer'), find(c.get('viewer'), c.req.param('id')), edit, { base, force: body.force === true, done: body.done === true })
-    return c.json(around(doc, inspection))
+    const { doc: before, role } = await open(c, 'editor')
+    const { doc, inspection } = await library.saveEdit(c.get('viewer'), before, edit, { base, force: body.force === true, done: body.done === true })
+    return c.json(around(doc, role, c.get('viewer'), inspection))
   })
 
   /** 把一小段 HTML 换成编辑器里的内容 */
   api.post('/documents/:id/fragment', async (c) => {
     const { html } = await htmlFrom(c.req.json())
-    return c.json({ content: library.fragment(find(c.get('viewer'), c.req.param('id')), html) })
+    return c.json({ content: library.fragment(await find(c, 'editor'), html) })
   })
 
   api.post('/highlight', async (c) => {
@@ -229,17 +260,15 @@ export function privateApi(config: Config, store: Store, library: Library) {
   })
 
   api.delete('/documents/:id', async (c) => {
-    const doc = find(c.get('viewer'), c.req.param('id'))
+    const doc = await find(c)
     await library.remove(doc)
     return c.json({ id: doc.id, title: doc.title, deleted: true })
   })
 
-  api.get('/documents/:id/source', (c) =>
-    c.body(find(c.get('viewer'), c.req.param('id')).html, 200, { 'content-type': 'text/plain; charset=utf-8' }),
-  )
+  api.get('/documents/:id/source', async (c) => c.body((await find(c, 'editor')).html, 200, { 'content-type': 'text/plain; charset=utf-8' }))
 
   api.get('/documents/:id/export', async (c) => {
-    const doc = find(c.get('viewer'), c.req.param('id'))
+    const doc = await find(c, 'reader')
     const format = c.req.query('format') || 'html'
     if (format !== 'html' && format !== 'md') throw new ApiError(400, 'INVALID_ARGUMENT', `不能导出成「${format}」`, '可选 html、md')
     const { name, type, body } = format === 'md' ? await exportMarkdown(library, doc, config.timeZone) : { name: `${fileTitle(doc)}.html`, type: 'text/html; charset=utf-8', body: await exportHtml(library, doc) }
@@ -250,13 +279,13 @@ export function privateApi(config: Config, store: Store, library: Library) {
   })
 
   api.put('/documents/:id/files', async (c) => {
-    const doc = find(c.get('viewer'), c.req.param('id'))
+    const doc = await find(c, 'editor')
     const { ref, file, size } = await library.saveAsset(doc, c.req.query('ref') ?? '', new Uint8Array(await c.req.arrayBuffer()))
     return c.json({ ref, file, size })
   })
 
   api.post('/documents/:id/publish', async (c) => {
-    const doc = find(c.get('viewer'), c.req.param('id'))
+    const doc = await find(c)
     const body = (await c.req.json().catch(() => ({}))) as { as_new?: boolean; force?: boolean; folder?: string }
     const next = await library.publish(c.get('viewer'), doc, { asNew: body.as_new === true, force: body.force === true, folder: body.folder?.trim() })
     return c.json(summary(next, config.baseUrl))

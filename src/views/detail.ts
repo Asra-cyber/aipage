@@ -4,13 +4,25 @@ import { articleHeader, IMPORT_MAP, tocNav } from '../export.ts'
 import type { Rendered } from '../format/render.ts'
 import type { Problem, TocItem } from '../format/types.ts'
 import { html, type Raw, raw } from '../lib/html.ts'
-import { formatWhen, modeLabel, spineOf } from './home.ts'
-import { downloadMenu, icon, layout, loginLink, mark, modeSwitch, paletteMenu, PRODUCT, styleMenu, type Theme, themeButton, viewSwitch } from './layout.ts'
+import type { People } from '../library.ts'
+import { allows, type Role, type Share, SHARE_LABELS } from '../sharing.ts'
+import { modeLabel, spineOf } from './home.ts'
+import { docMenu, icon, layout, loginLink, mark, modeSwitch, paletteMenu, PRODUCT, styleMenu, type Theme, themeButton, viewSwitch } from './layout.ts'
+import { shareDialog } from './panels.ts'
+import { avatars, byline } from './people.ts'
 
 export interface DetailOptions {
   viewer: Viewer
   doc: Doc
+  /** 自己的文档，显示在左边。没有登录的访客没有 */
   docs: Doc[]
+  role: Role
+  /** 实际生效的分享范围，以及管理员允许的最大范围 */
+  share: Share
+  shareLimit: Share
+  local: boolean
+  url: string
+  people: People
   /** 自由排版的网页在独立的框架里显示，没有正文 */
   article?: Rendered & { toc: TocItem[]; problems: Problem[] }
   theme: Theme
@@ -20,20 +32,22 @@ export interface DetailOptions {
 }
 
 export function detailPage(opts: DetailOptions): string {
-  const { doc, docs, article } = opts
+  const { doc, docs, article, role, people, viewer } = opts
   const at = docs.findIndex((d) => d.id === doc.id)
-  const errors = article?.problems.filter((p) => p.level === 'error') ?? []
+  const [owner, editor] = [role === 'owner', allows(role, 'editor')]
+  const errors = editor ? (article?.problems.filter((p) => p.level === 'error') ?? []) : []
   return layout({
     title: doc.title,
     theme: opts.theme,
     palette: article ? doc.style : '',
-    bodyClass: `reader${opts.railClosed ? ' rail-closed' : ''}${article ? '' : ' reader-free'}`,
+    bodyClass: `reader${viewer.guest ? ' reader-guest' : opts.railClosed ? ' rail-closed' : ''}${article ? '' : ' reader-free'}`,
     head: html`${article?.features.includes('math') && raw('<link rel="stylesheet" href="/static/katex/katex.min.css">')}
 ${article?.features.includes('mermaid') && raw('<script src="/static/mermaid.min.js" defer></script>')}
 ${article && raw('<script src="/static/article.js" defer></script><link rel="stylesheet" href="/static/editor.css">')}
-${raw(`<script type="importmap">${IMPORT_MAP}</script>`)}`,
+${editor && raw(`<script type="importmap">${IMPORT_MAP}</script>`)}
+${raw('<script src="/static/doc-panels.js" defer></script>')}`,
     body: html`
-<aside class="rail" id="rail">
+${!viewer.guest && html`<aside class="rail" id="rail">
   <div class="rail-top">
     <a class="brand" href="/" title="全部文档">${mark}${PRODUCT}</a>
     <label class="search">${icon('search')}<input type="search" id="rail-filter" placeholder="切换文档" aria-label="按标题筛选文档"></label>
@@ -42,37 +56,40 @@ ${raw(`<script type="importmap">${IMPORT_MAP}</script>`)}`,
     ${docs.map((d) => html`<li><a href="/d/${d.id}/" ${d.id === doc.id && raw('aria-current="page"')}><i class="spine" style="background:${spineOf(d)}"></i>${d.title}</a></li>`)}
   </ul></nav>
 </aside>
-<button type="button" class="rail-scrim" data-rail-toggle aria-label="关闭文档列表" tabindex="-1"></button>
+<button type="button" class="rail-scrim" data-rail-toggle aria-label="关闭文档列表" tabindex="-1"></button>`}
 <div class="reader-main">
   <header class="reader-bar">
-    <button type="button" class="icon-button" data-rail-toggle aria-controls="rail" aria-label="显示或隐藏文档列表" title="显示或隐藏文档列表">${icon('menu')}</button>
+    ${viewer.guest ? html`<a class="brand" href="/">${mark}${PRODUCT}</a>` : html`<button type="button" class="icon-button" data-rail-toggle aria-controls="rail" aria-label="显示或隐藏文档列表" title="显示或隐藏文档列表">${icon('menu')}</button>`}
     <p class="reader-title" id="reader-title">${doc.title}</p>
+    ${!article && html`<span id="bar-people">${avatars(people)}</span>`}
     <span class="save-state" id="save-state" role="status"></span>
-    <div class="reader-actions" id="reader-actions" data-id="${doc.id}" data-mode="${doc.mode}">
-      ${viewSwitch}
-      ${modeSwitch(doc.mode)}
-      ${downloadMenu(doc.id)}
-      ${!article && html`<a class="bar-button" href="/d/${doc.id}/raw" target="_blank" title="在新窗口打开">${icon('external')}<span>全屏</span></a>`}
-      ${article ? paletteMenu(doc.style) : styleMenu(doc.style)}
+    <div class="reader-actions" id="reader-actions" data-id="${doc.id}" data-mode="${doc.mode}" data-role="${role}">
+      ${editor && viewSwitch}
+      ${owner && modeSwitch(doc.mode)}
+      ${editor && (article ? paletteMenu(doc.style) : styleMenu(doc.style))}
       ${themeButton}
-      ${article && html`<button type="button" class="button button-primary" id="publish-open">${doc.cloud_url ? '打开' : '转成'}飞书<i>文档</i></button>`}
+      ${owner && html`<button type="button" class="bar-button" data-share-open data-shared="${opts.share}" title="分享：${opts.local ? '只有这台电脑能打开' : SHARE_LABELS[opts.share]}">${icon('share')}<span>分享</span></button>`}
+      ${owner && article && html`<button type="button" class="button button-primary" id="publish-open">${doc.cloud_url ? '打开' : '转成'}飞书<i>文档</i></button>`}
+      ${viewer.guest && html`<a class="bar-button" href="/login?next=${encodeURIComponent(`/d/${doc.id}/`)}">登录</a>`}
+      ${docMenu({ id: doc.id, owner, local: opts.local, free: !article })}
     </div>
   </header>
   ${article
     ? html`<div class="reader-columns with-toc">
     <main class="reader-article">
       ${errors.length > 0 && html`<p class="alert">有 ${errors.length} 处内容不符合飞书文档格式，转换前需要修改。<a href="#edit">去修改</a></p>`}
-      <article class="article">${raw(article.cover)}${articleHeader(doc.title, html`<p class="article-meta">${formatWhen(doc.updated_at, opts.timeZone)} 修改，共 ${doc.word_count.toLocaleString('zh-CN')} 字</p>`)}${raw(article.html)}</article>
-      <nav class="pager" aria-label="切换文档">${pagerLink(docs[at - 1], '上一篇', 'prev')}${pagerLink(docs[at + 1], '下一篇', 'next')}</nav>
+      <article class="article">${raw(article.cover)}${articleHeader(doc.title, html`<p class="article-meta">${byline(doc, people, opts.timeZone)}</p>`)}${raw(article.html)}</article>
+      ${at >= 0 && html`<nav class="pager" aria-label="切换文档">${pagerLink(docs[at - 1], '上一篇', 'prev')}${pagerLink(docs[at + 1], '下一篇', 'next')}</nav>`}
     </main>
     ${tocNav(article.toc, opts.tocClosed)}
   </div>`
     : html`<iframe class="free-frame" src="/d/${doc.id}/raw" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>`}
 </div>
 <p class="toast" id="toast" role="status"></p>
-${switchDialog(doc)}
-${changedDialog}
-${article && publishDialog(opts)}`,
+<dialog class="dialog" id="panel" aria-label="文档信息"><button type="button" class="dialog-close" data-close aria-label="关闭">×</button><div id="panel-body"></div></dialog>
+${owner && html`${switchDialog(doc)}${shareDialog({ doc, share: opts.share, limit: opts.shareLimit, local: opts.local, url: opts.url })}`}
+${editor && changedDialog}
+${owner && article && publishDialog(opts)}`,
   })
 }
 
@@ -95,10 +112,10 @@ const switchDialog = (doc: Doc): Raw => html`
 const changedDialog = html`
 <dialog class="dialog" id="changed" aria-labelledby="changed-title">
   <h2 id="changed-title">这篇文档在别处改过</h2>
-  <p>可能是另一个标签页，或者 AI 通过命令行更新了它。自动保存已经暂停。</p>
+  <p>也可能是另一个标签页，或者 AI 通过命令行更新了它。自动保存已经暂停。</p>
   <div class="switch-choices">
     <button type="button" data-resolve="load"><b>载入最新的内容</b><small>这里还没保存的修改会丢掉</small></button>
-    <button type="button" data-resolve="force"><b>用这里的内容覆盖</b><small>别处的修改会被替换</small></button>
+    <button type="button" data-resolve="force"><b>用这里的内容覆盖</b><small>别处的修改会被替换，作者可以在修改历史里找回</small></button>
   </div>
 </dialog>`
 
