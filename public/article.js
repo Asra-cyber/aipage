@@ -165,7 +165,7 @@
       }, { signal })
     }
 
-    // 正文右边放不下时总是收起，移上去临时展开；放得下时听用户的
+    // 正文左边放不下时总是收起，移上去临时展开；放得下时听用户的
     let choice = document.cookie.match(/(?:^|; )toc=(open|closed)/)?.[1]
     function layoutToc() {
       const room = getComputedStyle(toc.parentElement).getPropertyValue('--toc-room').trim() === '1'
@@ -192,6 +192,8 @@
     observer.observe(toc.parentElement)
     signal.addEventListener('abort', () => observer.disconnect())
     layoutToc()
+    // 评论卡片展开或收起后，左边放不放得下会变
+    document.addEventListener('layout:change', layoutToc, { signal })
     addEventListener('scroll', follow, { passive: true, signal })
     addEventListener('resize', layoutBranches, { signal })
     layoutBranches()

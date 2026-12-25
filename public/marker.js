@@ -8,7 +8,8 @@
   const BLANK = /[\s\u200b-\u200d\ufeff]+/g
   const squash = (text) => text.replace(BLANK, '')
 
-  function createMarker(root, emit) {
+  /** pick 为 false 时只标出位置，不能圈选，用在编辑的时候 */
+  function createMarker(root, emit, { pick: picking = true } = {}) {
     const events = new AbortController()
     const { signal } = events
     const style = document.createElement('style')
@@ -23,7 +24,7 @@
     shadow.innerHTML = `<style>button{position:absolute;display:flex;align-items:center;gap:6px;height:34px;padding:0 13px 0 10px;border:0;border-radius:4px;background:#17171a;color:#fff;font:500 14px/1 "PingFang SC",system-ui,sans-serif;white-space:nowrap;cursor:pointer;box-shadow:0 6px 22px rgb(0 0 0 / .28),0 0 0 1px rgb(255 255 255 / .16)}button:hover{background:#d9381e}button[hidden]{display:none}</style>
 <button type="button" hidden><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.500 4.500h13v9.500H9L5.500 17v-3h-2z"/></svg>评论</button>`
     const button = shadow.querySelector('button')
-    document.documentElement.append(host)
+    if (picking) document.documentElement.append(host)
 
     let picked = null
     let marks = []
@@ -147,9 +148,9 @@
         } else if (picked && !picked.pick.block) hide()
       }, 180)
     }
-    document.addEventListener('selectionchange', settle, { signal })
+    if (picking) document.addEventListener('selectionchange', settle, { signal })
     root.addEventListener('pointerover', (e) => {
-      if (e.pointerType === 'touch' || (picked && !picked.pick.block)) return
+      if (!picking || e.pointerType === 'touch' || (picked && !picked.pick.block)) return
       const el = blockOf(e.target)
       if (!el || picked?.el === el) return
       clearTimeout(hover)
@@ -160,7 +161,7 @@
         picked = { pick: { quote: '', line, endLine: line, nth: Math.max(0, blocksAt(line).indexOf(el)), total: 0, block: true }, box, el }
         place(box, true)
       }, 260)
-    })
+    }, { signal })
     document.addEventListener('pointermove', (e) => {
       if (!picked?.el || e.target === host || picked.el.contains(e.target)) return
       hide()
@@ -169,11 +170,10 @@
     button.addEventListener('click', () => {
       if (!picked) return
       const { pick } = picked
-      const box = picked.el ? picked.el.getBoundingClientRect() : picked.box
-      const { left, right, top, bottom } = box
-      emit({ type: 'pick', pick, box: { left, right, top, bottom } })
       pending = picked.el ? { el: picked.el } : { ranges: [picked.range] }
       paint()
+      report()
+      emit({ type: 'pick', pick })
       hide()
     })
 
@@ -213,6 +213,8 @@
       CSS.highlights.set('aipage-active', new Highlight(...ranges(true), ...(pending?.ranges ?? [])))
     }
     function show(next, current = '') {
+      // 没有评论时什么都不做，不打扰编辑
+      if (!next.length && !marks.length && !pending) return
       marks = next
       active = current
       const index = marks.length ? read() : null
@@ -221,8 +223,22 @@
         return found ? [[m.id, found]] : []
       }))
       paint()
+      report()
     }
     const rectsOf = (place) => (place.el ? [place.el.getBoundingClientRect()] : place.ranges.flatMap((r) => [...r.getClientRects()]))
+
+    /** 告诉外面每一处离页面顶部多远，评论卡片按它对齐。收起来看不见的没有位置 */
+    function report() {
+      const tops = {}
+      for (const [id, place] of [...places, ...(pending ? [['new', pending]] : [])]) {
+        const box = rectsOf(place).find((r) => r.height)
+        if (box) tops[id] = box.top + scrollY
+      }
+      emit({ type: 'places', tops, height: document.documentElement.scrollHeight })
+    }
+    // 图片加载好、窗口变窄、收起一节之后，位置都会变
+    const resized = new ResizeObserver(() => (places.size || pending) && report())
+    resized.observe(root)
 
     function focus(id) {
       active = id
@@ -243,7 +259,8 @@
           return emit({ type: 'open', id })
         }
       }
-    })
+      if (active) emit({ type: 'open', id: '' })
+    }, { signal })
     const clear = () => {
       if (!pending) return
       pending = null
@@ -255,6 +272,7 @@
       events.abort()
       clearTimeout(timer)
       clearTimeout(hover)
+      resized.disconnect()
       host.remove()
       style.remove()
       for (const el of root.querySelectorAll('[data-aipage-comment]')) delete el.dataset.aipageComment

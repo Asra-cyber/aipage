@@ -132,7 +132,7 @@ finished 为 true 表示用户没有别的意见了。stale 为 true 表示网�
   private    只有自己
   members    能登录这个服务的人可以看，加上 --edit 可以编辑
 
-公开到互联网（不用登录就能看）要由人在网页上确认：打开文档，点右上角的「分享」。
+公开到互联网（不用登录就能看）要由人在网页上确认：打开文档，在右上角的菜单里点「分享」。
 `,
   list: `aipage list [--query 关键词] [--mode feishu|free]
 `,

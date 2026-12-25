@@ -26,6 +26,7 @@ import { History } from './history.ts'
 import { randomCode } from './lib/crypto.ts'
 import { extensionOf, mimeOf } from './lib/files.ts'
 import { decodeDataUrl, downloadImage, imageSize, MAX_FILE_BYTES, MAX_IMAGE_BYTES, prepareImage } from './media.ts'
+import { compare, type Comparison } from './review/compare.ts'
 import { Review, type Spot } from './review/review.ts'
 import { type Role, type Share, withinLimit } from './sharing.ts'
 import { toFeishu } from './switch/to-feishu.ts'
@@ -178,10 +179,10 @@ export class Library {
     return user && { id, name: user.name, avatar_url: user.avatar_url }
   }
 
-  /** 没有登录的访客只看得到作者 */
-  people(doc: Doc, viewer: Viewer): People {
+  /** 是谁写的、谁改过，只给登录的人看。公开的文档谁都能打开，姓名和头像不能跟着传出去 */
+  people(doc: Doc, guest = false): People {
+    if (guest) return { others: [] }
     const author = this.person(doc.owner)
-    if (viewer.guest) return { author, others: [] }
     const others = this.store.contributors(doc.id).flatMap(({ user, last_at }) => {
       const person = user === doc.owner ? undefined : this.person(user)
       return person ? [{ ...person, last_at }] : []
@@ -276,6 +277,19 @@ export class Library {
     if (!found) return undefined
     const { html, mode, title, assets } = found
     return { doc: { ...doc, html, mode, title, style: this.inspect(html, { docId: doc.id, files: assets ?? undefined }).style }, ...(assets ? { files: assets } : {}) }
+  }
+
+  /** 某一版比前一版改了哪些地方。最早的一版没有可以比的，previous 为空 */
+  comparison(doc: Doc, id: number): { revision: Revision; previous?: Revision; changes?: Comparison; files: string[] } | undefined {
+    const revision = this.store.revision(doc.id, id)
+    if (!revision) return undefined
+    const before = this.store.revisions(doc.id).find((r) => r.id < id)
+    if (!before) return { revision, files: [] }
+    const previous = this.store.revision(doc.id, before.id)!
+    // 源码里的地址没变，但文件换过
+    const now = new Map((revision.assets ?? this.store.assets(doc.id)).map((a) => [a.ref, a.file]))
+    const files = (previous.assets ?? []).filter((a) => now.has(a.ref) && now.get(a.ref) !== a.file).map((a) => a.ref)
+    return { revision, previous, changes: compare(previous.html, revision.html), files }
   }
 
   /** 恢复到某一版。现在的内容也留在历史里，可以再换回来 */

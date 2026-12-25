@@ -62,6 +62,10 @@ const ENTRANCES: [need: Need, route: string, call: (b: Browser, id: string, file
     return b.request(`/d/${id}/raw?revision=${latest}`)
   }],
   ['owner', 'GET /d/:id/history', (b, id) => b.request(`/d/${id}/history`)],
+  ['owner', 'GET /d/:id/history/:revision', async (b, id) => {
+    const latest = (await b.request(`/d/${id}/history`).then((r) => r.text())).match(/data-revision="(\d+)"/)?.[1] ?? '1'
+    return b.request(`/d/${id}/history/${latest}`)
+  }],
   ['owner', 'GET /d/:id/visits', (b, id) => b.request(`/d/${id}/visits`)],
   ['owner', 'PUT /api/v1/documents/:id/share', (b, id) => b.api('PUT', `/documents/${id}/share`, { share: 'private' })],
   ['owner', 'POST /api/v1/documents/:id/restore', async (b, id) => {
@@ -273,7 +277,7 @@ describe('分享出去的文档，大家一起评论', () => {
       const c = await add(owner, '机密的意见')
       const parts = async (b: Browser) => {
         const text = await (await b.request(`/d/${id}/`)).text()
-        return ['id="review-toggle"', 'review.js', 'marker.js', 'data-source-line'].filter((x) => text.includes(x)).length
+        return ['id="review"', 'review.js', 'marker.js', 'data-source-line'].filter((x) => text.includes(x)).length
       }
       assert.deepEqual([await parts(li), await parts(guest)], [4, 0])
       assert.equal((await guest.api('GET', `/documents/${id}/comments`)).status, 401)
@@ -339,9 +343,9 @@ describe('本机使用', () => {
 })
 
 describe('作者、协作者和访问记录', () => {
-  it('别人改过之后，头像出现在作者后面；访客只看得到作者', () =>
+  it('别人改过之后，头像出现在作者后面', () =>
     hosted(async (t) => {
-      const { owner, li, guest } = await people(t)
+      const { owner, li } = await people(t)
       const { json: doc } = await owner.api('POST', '/documents', { html: page('<p>x</p>') })
       await owner.api('PUT', `/documents/${doc.id}/share`, { share: 'public', can_edit: true })
       const names = async (b: Browser) => (await (await b.request(`/d/${doc.id}/`)).text()).match(/class="people"[^>]*title="([^"]*)"/)![1]
@@ -350,15 +354,38 @@ describe('作者、协作者和访问记录', () => {
       assert.equal(open.recent, '示例用户')
       const { json: saved } = await li.api('PUT', `/documents/${doc.id}/content`, { base: open.updated_at, title: '测试', content: [{ type: 'paragraph', content: [{ type: 'text', text: '李四改的' }] }] })
       assert.match(saved.byline, /title="示例用户、李四"[\s\S]*<img class="avatar" src="https:\/\/img\.test\/li\.png"[\s\S]*<b>示例用户<\/b><span>李四 今天/)
-      assert.deepEqual([await names(owner), await names(guest)], ['示例用户、李四', '示例用户'])
+      assert.equal(await names(owner), '示例用户、李四')
       const details = async (b: Browser) => (await (await b.request(`/d/${doc.id}/details`)).text()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
       assert.match(await details(owner), /协作者 李四 今天 [\d:]+ 修改 权限 任何人可看 拿到链接的任何人都能查看，能登录这个服务的人可以编辑 你 作者，可以管理 .* 修改历史 访问记录 修改权限/)
       assert.match(await details(li), /你 可以编辑/)
-      assert.doesNotMatch(await details(guest), /李四.*修改 权限|协作者|访问记录/)
       // 作者和别人同时改时，说明是谁改的
       const clash = await owner.api('PUT', `/documents/${doc.id}/content`, { base: open.updated_at, title: '测试', content: [] })
       assert.deepEqual([clash.status, clash.error.message], [409, '李四 刚刚改过这篇文档'])
     }))
+
+  it('没有登录或者不能确认身份的人，在公开的文档里看不到任何人的姓名和头像', () =>
+    hosted(async (t) => {
+      const { owner, li, guest } = await people(t)
+      const secrets = /示例用户|李四|img\.test|on_me|on_li|class="avatar|class="people/
+      for (const [mode, html] of [['feishu', page('<p>x</p>')], ['free', '<!DOCTYPE html><html><head><meta name="mode" content="free"><title>海报</title></head><body><p>x</p></body></html>']] as const) {
+        const { json: doc } = await owner.api('POST', '/documents', { html })
+        await owner.api('PUT', `/documents/${doc.id}/share`, { share: 'public', can_edit: true })
+        await li.api('PUT', `/documents/${doc.id}`, { html: html.replace('<p>x</p>', '<p>改过</p>') })
+        await li.api('POST', `/documents/${doc.id}/comments`, { text: '李四的意见' })
+        const all = async (b: Browser) => (await Promise.all(['', 'details', 'raw'].map((x) => b.request(`/d/${doc.id}/${x}`).then((r) => r.text())))).concat(await b.request(`/api/v1/documents/${doc.id}/export?format=html`).then((r) => r.text())).join('\n')
+        assert.match(await all(li), secrets, `${mode} 登录的人看得到`)
+        const seen = await all(guest)
+        assert.ok(seen.includes('改过') && seen.includes('文档详情'), `${mode} 访客打得开`)
+        assert.doesNotMatch(seen, secrets, `${mode} 访客`)
+        if (mode === 'free') {
+          t.mock.dismiss(USERS.li)
+          // 他自己的文档列表和登录状态还在，只看和这篇文档有关的部分
+          const page = await all(li)
+          assert.ok(page.includes('改过'))
+          assert.doesNotMatch(page, secrets, '不能确认身份的人')
+        }
+      }
+    }, { expiresIn: 1 }))
 
   it('记下谁看过、看过几次；几分钟内刷新不重复算；作者自己不算', () =>
     hosted(async (t) => {
@@ -377,7 +404,7 @@ describe('作者、协作者和访问记录', () => {
 
 describe('修改历史', () => {
   const history = async (b: Browser, id: string) =>
-    [...(await (await b.request(`/d/${id}/history`)).text()).matchAll(/data-revision="(\d+)"[\s\S]*?<\/button>/g)].map((m) => ({ id: Number(m[1]), text: m[0].replace(/^[^>]*>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() }))
+    [...(await (await b.request(`/d/${id}/history`)).text()).matchAll(/data-revision="(\d+)"[\s\S]*?<\/summary>/g)].map((m) => ({ id: Number(m[1]), text: m[0].replace(/^[^>]*>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() }))
   const edit = async (b: Browser, id: string, text: string, extra = {}) => {
     const { json: open } = await b.api('GET', `/documents/${id}/content`)
     return b.api('PUT', `/documents/${id}/content`, { base: open.updated_at, title: '测试', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }], ...extra })
@@ -396,9 +423,15 @@ describe('修改历史', () => {
       later(t, 6)
       await edit(li, doc.id, '李四后来又改')
       const list = await history(owner, doc.id)
-      assert.deepEqual(list.map((r) => r.text.replace(/今天 [\d:]+|\d\d-\d\d [\d:]+/, '时间')), ['时间 现在 李四 6 字', '时间 李四 5 字', '时间 户 示例用户 3 字'])
+      assert.deepEqual(list.map((r) => r.text.replace(/今天 [\d:]+|\d\d-\d\d [\d:]+/, '时间')), ['李四 时间 现在 多 1 字', '李四 时间 多 2 字', '户 示例用户 时间'])
       assert.match(await (await owner.request(`/d/${doc.id}/raw?revision=${list[1]!.id}`)).text(), /<p>李四的，继续<\/p>/)
       assert.equal((await owner.request(`/d/${doc.id}/raw?revision=999`)).status, 404)
+      // 每一版只列这次改了什么；最新的一版直接带在列表里
+      const changed = async (n: number) => (await (await owner.request(`/d/${doc.id}/history/${list[n]!.id}`)).text()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+      assert.deepEqual([await changed(0), await changed(2)], ['李四 的，继续 后来又改 查看这一版全文', '这是留下来的第一版，共 3 字。 查看这一版全文 恢复到这一版'])
+      const panel = await (await owner.request(`/d/${doc.id}/history`)).text()
+      assert.ok(panel.includes('<ins>后来又改</ins>') && !panel.includes('<iframe'))
+      assert.equal((await owner.request(`/d/${doc.id}/history/999`)).status, 404)
       // 覆盖别处的修改时，被覆盖的那一版也留着
       const { json: open } = await owner.api('GET', `/documents/${doc.id}/content`)
       await edit(owner, doc.id, '标签页甲')
@@ -449,7 +482,8 @@ describe('修改历史', () => {
       assert.equal(now.updated_by, t.store.contributors(doc.id)[0]!.user, '记在换文件的人名下')
       const [latest, old, ...rest] = await history(owner, doc.id)
       assert.equal(rest.length, 0)
-      assert.match(latest!.text, /李四 通过命令行提交/)
+      assert.match(latest!.text, /李四 今天 [\d:]+ 现在 通过命令行提交/)
+      assert.match(await (await owner.request(`/d/${doc.id}/history/${latest!.id}`)).text(), /<p>换了文件：\.\/a\.csv、\.\/b\.csv<\/p>/)
       const shown = async (path: string) => [...(await (await owner.request(path)).text()).matchAll(/[新旧]的[甲乙]/g)].map(([x]) => x)
       assert.deepEqual([await shown(`/d/${doc.id}/raw?revision=${old!.id}`), await shown(`/d/${doc.id}/`)], [['旧的甲', '旧的乙'], ['新的甲', '新的乙']])
       assert.equal((await owner.api('POST', `/documents/${doc.id}/restore`, { revision: old!.id })).status, 200)

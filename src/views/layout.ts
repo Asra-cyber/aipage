@@ -1,7 +1,9 @@
 import type { Viewer } from '../auth.ts'
+import type { Doc } from '../db.ts'
 import { DEFAULT_PALETTE, type Palette, PALETTES, paletteCss, paletteOf } from '../format/palettes.ts'
 import { STYLES } from '../free/presets.ts'
 import { html, type Raw, raw } from '../lib/html.ts'
+import { type Share, SHARE_LABELS } from '../sharing.ts'
 
 export const PRODUCT = 'aipage'
 
@@ -19,6 +21,15 @@ const ICONS = {
   share: '<path d="M11 4.500 16.500 9 11 13.500V11c-4 0-6 1.200-7.500 4C3.800 10.500 6 7.300 11 7Z"/>',
   trash: '<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.600L14 6"/>',
   comment: '<path d="M3.500 4.500h13v9.500H9L5.500 17v-3h-2z"/>',
+  fold: '<path d="m5 5 5 5-5 5M11 5l5 5-5 5"/>',
+  publish: '<path d="M3.500 9.800 16.500 4l-4 12.500-3-5-6-1.700ZM9.500 11.500 16.500 4"/>',
+  pull: '<path d="M16.500 9V4.500h-13V14h2v3L9 14h1M13.500 10.500V17m-2.500-2.500 2.500 2.500 2.500-2.500"/>',
+  swap: '<path d="M4 7.500h12M13 4.500l3 3-3 3M16 13H4m3-3-3 3 3 3"/>',
+  palette: '<path d="M10 3.500a6.500 6.500 0 1 0 0 13c1.200 0 1.600-.8 1.300-1.700-.4-1.200.2-2.100 1.500-2.100h1.500c1.400 0 2.200-.9 2.200-2.400 0-3.900-2.900-6.800-6.500-6.800Z"/><g fill="currentColor" stroke="none"><circle cx="7" cy="8.500" r="1"/><circle cx="10.500" cy="6.700" r="1"/><circle cx="6.800" cy="12" r="1"/></g>',
+  info: '<circle cx="10" cy="10" r="6.500"/><path d="M10 9.200v4M10 6.700v.1"/>',
+  history: '<path d="M4 10a6.200 6.200 0 1 0 1.900-4.500L4 7.300M4 4v3.300h3.300M10 6.800V10l2.300 1.600"/>',
+  eye: '<path d="M2.800 10S5.400 5.200 10 5.200 17.200 10 17.200 10 14.600 14.800 10 14.800 2.800 10 2.800 10Z"/><circle cx="10" cy="10" r="2.100"/>',
+  check: '<path d="m4.500 10.500 3.700 3.700 7.300-8"/>',
 } as const
 
 export const icon = (name: keyof typeof ICONS) =>
@@ -78,40 +89,71 @@ export const styleTiles = (current: string, first: string, firstLook: string): R
   ${STYLES.map((s) => tile('style', s.name, s.name === current, s.look, s.label, html`<span class="tile-face tile-${s.name}" style="background:${s.field};color:${s.on}" aria-hidden="true">${s.label[0]!}</span>`, `data-field="${s.field}" data-on="${s.on}"`))}
 </fieldset>`
 
-export const paletteMenu = (current: string): Raw => html`
-<details class="palette-menu"><summary class="bar-button" title="换配色"><i class="chip-face" style="background:${stripes(paletteOf(current))}"></i><span>${paletteOf(current).label}</span></summary>
-  <div class="palette-list">${PALETTES.map((p) => html`<button type="button" data-palette="${p.name}" aria-pressed="${String(p.name === (current || DEFAULT_PALETTE.name))}"><i class="chip-face" style="background:${stripes(p)}"></i><span><b>${p.label}</b><small>${p.look}</small></span></button>`)}</div>
+/** 菜单里的一行。note 是右边的灰字，写现在的状态 */
+const item = (name: keyof typeof ICONS, label: string, attrs: string, note: Raw | string | false = ''): Raw =>
+  html`<button type="button" ${raw(attrs)}>${icon(name)}<span>${label}</span>${note && html`<small>${note}</small>`}</button>`
+
+/** 在菜单里展开的配色或风格 */
+const paletteItems = (current: string): Raw => html`
+<details class="menu-more"><summary>${icon('palette')}<span>配色</span><small>${paletteOf(current).label}</small></summary>
+  <div>${PALETTES.map((p) => html`<button type="button" data-palette="${p.name}" title="${p.look}" aria-pressed="${String(p.name === (current || DEFAULT_PALETTE.name))}"><i class="chip-face" style="background:${stripes(p, '90deg')}"></i><span>${p.label}</span></button>`)}</div>
 </details>`
 
-export const styleMenu = (current: string): Raw => {
+const styleItems = (current: string): Raw => {
   const now = STYLES.find((s) => s.name === current)
-  const face = (s: (typeof STYLES)[number]) => html`<i class="chip-face" style="background:linear-gradient(90deg,${s.spine} 34%,${s.field} 34%)"></i>`
   return html`
-<details class="palette-menu"><summary class="bar-button" title="换风格">${now ? face(now) : html`<i class="chip-face chip-none"></i>`}<span>${now?.label ?? '风格'}</span></summary>
-  <div class="palette-list">${STYLES.map((s) => html`<button type="button" data-style="${s.name}" aria-pressed="${String(s === now)}">${face(s)}<span><b>${s.label}</b><small>${s.look}</small></span></button>`)}</div>
+<details class="menu-more"><summary>${icon('palette')}<span>风格</span><small>${now?.label ?? '没有选'}</small></summary>
+  <div>${STYLES.map((s) => html`<button type="button" data-style="${s.name}" title="${s.look}" aria-pressed="${String(s === now)}"><i class="chip-face" style="background:linear-gradient(90deg,${s.spine} 34%,${s.field} 34%)"></i><span>${s.label}</span></button>`)}</div>
 </details>`
 }
-
-/** 在两种写作方式之间切换。窄屏只显示前两个字 */
-export const modeSwitch = (current: string): Raw => html`
-<div class="editor-view mode-switch" id="mode-switch" role="radiogroup" aria-label="写作方式">${[['feishu', '飞书', '文档'], ['free', '自由', '排版']].map(([value, short, rest]) => html`<label><input type="radio" name="doc-mode" value="${value!}" aria-label="${short! + rest!}" autocomplete="off" ${value === current && 'checked'}><span>${short!}<i>${rest!}</i></span></label>`)}</div>`
 
 /** 在阅读和编辑之间切换，由 app.js 处理 */
 export const viewSwitch = html`
 <div class="editor-view" id="view-switch" role="radiogroup" aria-label="阅读或编辑">${[['read', '阅读'], ['edit', '编辑']].map(([value, label]) => html`<label><input type="radio" name="view" value="${value!}" autocomplete="off" ${value === 'read' && 'checked'}><span>${label!}</span></label>`)}</div>`
 
-/** 右上角的菜单。修改历史和访问记录只有作者能看，由 doc-panels.js 打开 */
-export const docMenu = ({ id, owner, local, free }: { id: string; owner: boolean; local: boolean; free: boolean }): Raw => html`
+export interface MenuOptions {
+  doc: Doc
+  /** 能编辑，以及是不是作者 */
+  editor: boolean
+  owner: boolean
+  comments: boolean
+  share: Share
+  local: boolean
+}
+
+/** 右上角的菜单，文档能做的事都在这里。分享和各个面板由 doc-panels.js 处理，评论由 review.js，其余由 app.js */
+export function docMenu({ doc, editor, owner, comments, share, local }: MenuOptions): Raw {
+  const free = doc.mode === 'free'
+  const groups = [
+    owner && [
+      !free && item('publish', doc.cloud_url ? '打开飞书文档' : '转成飞书文档', 'id="publish-open"'),
+      item('share', '分享', 'data-share-open', html`<i data-shared="${share}">${local ? '' : SHARE_LABELS[share]}</i>`),
+    ],
+    comments && [
+      item('comment', '评论全文', 'data-comment="page"'),
+      owner && doc.cloud_url && item('pull', '取回飞书里的评论', 'data-comment="pull"'),
+      item('check', '已关闭的评论', 'data-comment="closed" hidden', html`<i id="closed-count"></i>`),
+    ],
+    [
+      owner && item('swap', free ? '换成飞书文档' : '换成自由排版', `id="mode-switch" data-mode="${free ? 'feishu' : 'free'}"`),
+      editor && (free ? styleItems(doc.style) : paletteItems(doc.style)),
+      item('theme', '切换深浅色', 'data-theme-toggle'),
+    ],
+    [
+      item('info', '文档详情', 'data-panel="details"'),
+      owner && item('history', '修改历史', 'data-panel="history"'),
+      owner && !local && item('eye', '访问记录', 'data-panel="visits"'),
+    ],
+    [
+      ...[['html', 'HTML'], ['md', 'Markdown']].map(([format, label]) => html`<a href="/api/v1/documents/${doc.id}/export?format=${format!}" download>${icon('download')}<span>下载为 ${label!}</span></a>`),
+      free && html`<a href="/d/${doc.id}/raw" target="_blank">${icon('external')}<span>在新窗口打开</span></a>`,
+    ],
+  ]
+  return html`
 <details class="palette-menu doc-menu"><summary class="icon-button" aria-label="更多" title="更多">${icon('more')}</summary>
-  <div class="palette-list menu-list">
-    <button type="button" data-panel="details">文档详情</button>
-    ${owner && html`<button type="button" data-panel="history">修改历史</button>`}
-    ${owner && !local && html`<button type="button" data-panel="visits">访问记录</button>`}
-    <hr>
-    ${[['html', '下载为 HTML', '一个文件，可以离线打开'], ['md', '下载为 Markdown', '有图片或附件时，一起打包成 zip']].map(([format, label, look]) => html`<a href="/api/v1/documents/${id}/export?format=${format!}" download>${label!}<small>${look!}</small></a>`)}
-    ${free && html`<hr><a href="/d/${id}/raw" target="_blank">在新窗口打开</a>`}
-  </div>
+  <div class="palette-list menu-list">${groups.filter((g) => g !== false).map((g) => html`<div>${g}</div>`)}</div>
 </details>`
+}
 
 /** 按固定宽度渲染真实页面，再缩小到容器里 */
 export const sheet = (opts: { src?: string; title: string; width: number; free?: boolean; attrs?: string }): Raw => html`

@@ -36,19 +36,25 @@
   panel.addEventListener('close', () => body.replaceChildren())
 
   // ── 修改历史 ──
-  body.addEventListener('click', async (e) => {
-    const version = e.target.closest('[data-revision]')
-    if (version) {
-      $('[aria-current]', body)?.removeAttribute('aria-current')
-      version.setAttribute('aria-current', 'true')
-      $('.history-frame', body).src = `/d/${id}/raw?revision=${version.dataset.revision}`
-      $('#restore').disabled = version.hasAttribute('data-latest')
+  // 点开某一版时才去取它改了哪些地方
+  body.addEventListener('toggle', async ({ target }) => {
+    const box = target.open && $('.revision-body', target)
+    if (!box || box.childElementCount) return
+    box.textContent = '正在比对'
+    try {
+      const res = await fetch(`/d/${id}/history/${target.dataset.revision}`)
+      if (!res.ok) throw new Error()
+      box.innerHTML = await res.text()
+    } catch {
+      box.textContent = '没能取到，收起后再点开重试'
     }
-    const button = e.target.closest('#restore')
+  }, true)
+  body.addEventListener('click', async (e) => {
+    const button = e.target.closest('[data-restore]')
     if (!button) return
     button.disabled = true
     try {
-      await api('POST', `/documents/${id}/restore`, { revision: Number($('[data-revision][aria-current]', body).dataset.revision) })
+      await api('POST', `/documents/${id}/restore`, { revision: Number(button.dataset.restore) })
       sessionStorage.setItem('switched', '已恢复。原来的内容还在修改历史里')
       reloadPage()
     } catch (err) {
@@ -61,6 +67,7 @@
   const form = $('#share-form')
   if (form) {
     const note = $('#share-note')
+    const LABELS = Object.fromEntries([...form.elements.share].map((input) => [input.value, $('b', input.parentElement).textContent]))
     const NOTES = { private: '只有你能打开，之前发出去的链接已经失效', members: '已生效，把链接发给对方就行', public: '已公开，拿到链接的任何人都能看' }
 
     async function apply(range, canEdit) {
@@ -69,7 +76,10 @@
         share.dataset.share = now.share
         form.can_edit.checked = now.can_edit
         note.textContent = NOTES[now.share]
-        for (const button of $$('[data-shared]')) button.dataset.shared = now.share
+        for (const label of $$('[data-shared]')) {
+          label.dataset.shared = now.share
+          label.textContent = LABELS[now.share]
+        }
       } catch (err) {
         form.share.value = share.dataset.share
         note.textContent = [err.message, err.hint].filter(Boolean).join('。')

@@ -262,7 +262,13 @@ async function editDoc(id, data) {
       }
       const back = rememberPlace(next)
       doc.destroy()
-      $('.reader-columns').replaceWith(page.querySelector('.reader-columns'))
+      // 右边的评论卡片留着不动
+      for (const part of ['.toc', '.reader-article']) {
+        const [old, fresh] = [$(part), page.querySelector(part)]
+        if (old && fresh) old.replaceWith(fresh)
+        else if (fresh) $('.reader-article').after(fresh)
+        else old?.remove()
+      }
       back($('.article'))
       document.dispatchEvent(new Event('article:change'))
     },

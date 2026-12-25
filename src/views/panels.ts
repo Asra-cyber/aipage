@@ -1,7 +1,7 @@
 /** 右上角菜单里的面板。打开时才向服务要内容，看到的总是最新的 */
 import type { Doc, Person, Revision, Via, Visit } from '../db.ts'
 import { html, type Raw, raw } from '../lib/html.ts'
-import type { People } from '../library.ts'
+import type { Library, People } from '../library.ts'
 import { type Role, type Share, SHARE_LABELS } from '../sharing.ts'
 import { formatWhen, modeLabel } from './home.ts'
 import { copyable } from './layout.ts'
@@ -37,18 +37,45 @@ ${role === 'owner' && html`<div class="dialog-actions"><button type="button" cla
 
 const VIA_LABELS: Record<Via, string> = { web: '', cli: '通过命令行提交', switch: '切换写作方式', restore: '恢复旧版本' }
 
-export function historyPanel({ doc, revisions, personOf, timeZone }: { doc: Doc; revisions: Revision[]; personOf: (id: string) => Person | undefined; timeZone: string }): string {
+/** 每一版一行，点开看这次改了哪些地方。改动的内容点开时才取，见 changesPanel */
+export function historyPanel({ revisions, latest, personOf, timeZone }: { revisions: Revision[]; latest: string; personOf: (id: string) => Person | undefined; timeZone: string }): string {
   if (!revisions.length) return html`<h2>修改历史</h2><p>从下一次修改开始，这里会留下每一版。</p>`.value
   return html`
 <h2>修改历史</h2>
-<div class="history">
-  <ol class="history-list" aria-label="各个版本">${revisions.map((r, i) => {
+<div class="history">${revisions.map((r, i) => {
     const person = personOf(r.user)
-    return html`<li><button type="button" data-revision="${r.id}" ${i === 0 && raw('aria-current="true" data-latest')}><b>${formatWhen(r.updated_at, timeZone)}${i === 0 && html`<em>现在</em>`}</b><span>${person && html`${avatar(person)}${person.name}`}<small>${[VIA_LABELS[r.via], `${r.word_count.toLocaleString('zh-CN')} 字`].filter(Boolean).join('，')}</small></span></button></li>`
-  })}</ol>
-  <iframe class="history-frame" title="这一版的内容" src="/d/${doc.id}/raw?revision=${revisions[0]!.id}"></iframe>
+    const more = r.word_count - (revisions[i + 1]?.word_count ?? r.word_count)
+    const note = [VIA_LABELS[r.via], more > 0 ? `多 ${more} 字` : more < 0 ? `少 ${-more} 字` : ''].filter(Boolean).join('，')
+    return html`
+  <details class="revision" data-revision="${r.id}" ${i === 0 && 'open'}><summary>${person ? avatar(person) : html`<i class="avatar avatar-more">?</i>`}<b>${person?.name}</b><span>${formatWhen(r.updated_at, timeZone)}</span>${i === 0 && html`<em>现在</em>`}<small>${note}</small></summary><div class="revision-body">${i === 0 && raw(latest)}</div></details>`
+  })}
 </div>
-<div class="dialog-actions"><p class="muted">恢复后，现在的内容也会留在历史里。最多保留最近 100 版。</p><button type="button" class="button button-primary" id="restore" disabled>恢复到这一版</button></div>`.value
+<p class="muted history-note">恢复后，现在的内容也会留在历史里。最多保留最近 100 版。</p>`.value
+}
+
+/** 最多列出这么多处，再多就去看全文 */
+const MAX_EDITS = 120
+
+/** 某一版比前一版改了哪些地方，只列改动，不显示全文 */
+export function changesPanel({ doc, revision, previous, changes, files, latest }: { doc: Doc; latest: boolean } & NonNullable<ReturnType<Library['comparison']>>): string {
+  const { edits, moved, restyled } = changes ?? { edits: [], moved: 0, restyled: 0 }
+  const notes = [
+    previous && previous.mode !== revision.mode && `从${revision.mode === 'free' ? '飞书文档换成自由排版' : '自由排版换成飞书文档'}`,
+    files.length > 0 && `换了文件：${files.join('、')}`,
+    moved > 0 && `${moved} 段只换了位置`,
+    restyled > 0 && previous?.mode === revision.mode && `${restyled} 段只改了格式`,
+    edits.length > MAX_EDITS && `改动很多，这里只列出前 ${MAX_EDITS} 处`,
+  ].filter((x) => typeof x === 'string')
+  let place = ''
+  return html`
+${!previous ? html`<p>这是留下来的第一版，共 ${revision.word_count.toLocaleString('zh-CN')} 字。</p>` : !edits.length && !notes.length ? html`<p>文字没有变化，只调整了样式。</p>` : ''}
+${edits.length > 0 && html`<ul class="diff">${edits.slice(0, MAX_EDITS).map((e) => {
+    const heading = e.place && e.place !== place && html`<li class="diff-place">${e.place}</li>`
+    place = e.place
+    return html`${heading}<li class="diff-${e.kind}">${e.parts.map(([kind, text]) => (kind === 'same' ? text : kind === 'cut' ? html`<del>${text}</del>` : html`<ins>${text}</ins>`))}</li>`
+  })}</ul>`}
+${notes.map((n) => html`<p>${n}</p>`)}
+<div class="revision-actions"><a class="text-button" href="/d/${doc.id}/raw?revision=${revision.id}" target="_blank">查看这一版全文</a>${!latest && html`<button type="button" class="text-button" data-restore="${revision.id}">恢复到这一版</button>`}</div>`.value
 }
 
 export function visitsPanel({ visits, personOf, timeZone }: { visits: Visit[]; personOf: (id: string) => Person | undefined; timeZone: string }): string {
@@ -78,7 +105,7 @@ export function shareDialog({ doc, share, limit, local, url }: { doc: Doc; share
       ${OPTIONS.map(([value, note]) => html`<label><input type="radio" name="share" value="${value}" autocomplete="off" ${value === share && 'checked'} ${locked(value) && 'disabled'}><b>${SHARE_LABELS[value]}</b><small>${locked(value) ? '管理员没有开放' : note}</small></label>`)}
     </fieldset>
     <label class="share-edit" id="share-edit" ${share === 'private' && 'hidden'}><input type="checkbox" name="can_edit" autocomplete="off" ${doc.can_edit && 'checked'}><b>登录的人可以编辑</b><small>没有登录的人始终只能看。别人的每次修改都会留在修改历史里</small></label>
-    <div class="alert" id="share-confirm" hidden>公开后，拿到链接的任何人不用登录就能看到全文、图片和附件，也能看到你的姓名。之后的修改会马上显示出来。<button type="button" class="button button-danger" id="share-public">确认公开</button></div>
+    <div class="alert" id="share-confirm" hidden>公开后，拿到链接的任何人不用登录就能看到全文、图片和附件，但看不到你的姓名和头像。之后的修改会马上显示出来。<button type="button" class="button button-danger" id="share-public">确认公开</button></div>
   </form>
   ${copyable(url)}
   <p class="muted" id="share-note" role="status"></p>`}

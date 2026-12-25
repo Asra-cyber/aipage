@@ -121,7 +121,7 @@ export function missingPage(opts: { theme: Theme }): string {
 <aside class="login-field"><a class="brand" href="/">${mark}${PRODUCT}</a></aside>
 <main class="login-panel">
   <h1>打不开这篇文档</h1>
-  <p class="login-lead">它可能已经删除，或者还没有分享给你。请让作者在文档右上角点「分享」，选择「登录后可看」或「任何人可看」。</p>
+  <p class="login-lead">它可能已经删除，或者还没有分享给你。请让作者在文档右上角的菜单里点「分享」，选择「登录后可看」或「任何人可看」。</p>
   <a class="button button-primary button-large" href="/">看我的文档</a>
 </main>`,
   })
