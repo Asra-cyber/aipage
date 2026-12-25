@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.5.0](https://github.com/Asra-cyber/aipage/compare/v1.4.0...v1.5.0) (2026-12-25)
+
+
+### 新功能
+
+* 被评论的文字改用下划线标出，不再用背景色 ([1151379](https://github.com/Asra-cyber/aipage/commit/11513790d03621198165e69f262ff00fd4b2857c))
+* 评论改成右侧卡片，目录放到左边，精简顶栏，修改历史只列改动，公开的文档隐藏作者 ([fefd7e2](https://github.com/Asra-cyber/aipage/commit/fefd7e2f1cfb6e03b8f608e3e57ccf1910d7e26f))
+* 评论改成正文右边的卡片，目录放到左边，顶栏只留标题和切换，修改历史只列改动 ([ba95840](https://github.com/Asra-cyber/aipage/commit/ba958409262778ccf6d2948e49ed078eaaf961ad))
+
+
+### 修复
+
+* 公开的文档不再向没有登录的人显示作者的姓名和头像 ([ba95840](https://github.com/Asra-cyber/aipage/commit/ba958409262778ccf6d2948e49ed078eaaf961ad))
+
 ## [1.4.0](https://github.com/Asra-cyber/aipage/compare/v1.3.1...v1.4.0) (2026-12-25)
 
 
