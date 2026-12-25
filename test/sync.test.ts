@@ -193,6 +193,13 @@ describe('局部更新飞书文档', () => {
     assert.deepEqual([(await preview(id)).removed, (await preview(id)).comments], [1, 1])
   })
 
+  it('一次新增很多画板时分批写入', async () => {
+    const { id, cloud } = await create('<p>开头</p><p>结尾</p>')
+    await change(id, `<p>开头</p>${'<whiteboard>graph LR</whiteboard>'.repeat(7)}<p>结尾</p>`)
+    await update(id)
+    assert.deepEqual(t.mock.outline(cloud).map((b) => b.block_type), [2, ...Array(7).fill(43), 2])
+  })
+
   it('中途失败后撤掉写了一半的内容，重试能接着完成，不用再选一次', async () => {
     for (const step of ['descendant', 'batch_update', 'batch_delete']) {
       const { id, cloud } = await create('<p>第一段文字</p><p>第二段文字</p><p>第三段文字</p>')
