@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.4.0](https://github.com/Asra-cyber/aipage/compare/v1.3.1...v1.4.0) (2026-12-25)
+
+
+### 新功能
+
+* 可以在阅读和编辑之间切换，直接在原文里修改并自动保存；可以下载 Markdown ([dfd6b6c](https://github.com/Asra-cyber/aipage/commit/dfd6b6ce9d19d3e75884ea2a55e31c85063e59ff))
+* 可以在阅读和编辑之间切换，直接在原文里修改并自动保存；可以下载 Markdown ([9e787b2](https://github.com/Asra-cyber/aipage/commit/9e787b235b4df1d9ecb8bcd71b1caed75bad806e))
+* 图表由程序按数据画，表格可以引用数据文件，数字可以标来源并检查有没有遗漏 ([1b598c3](https://github.com/Asra-cyber/aipage/commit/1b598c3e5a1a57321988dacbe823264c85a76323))
+* 圈着改、只更新变化的段落、截图检查排版、按数据画图表 ([2b5abbc](https://github.com/Asra-cyber/aipage/commit/2b5abbc08625aad92092a4161bfc1ad99c136f07))
+* 在网页上圈出要改的地方写评论，AI 取走去改，改完显示改动并由你确认 ([af48093](https://github.com/Asra-cyber/aipage/commit/af48093e0b239e3c49086a39f539d827d9d36ae7))
+* 文档可以分享并开启编辑；显示作者和协作者，可以查看修改历史和访问记录 ([4f59f4b](https://github.com/Asra-cyber/aipage/commit/4f59f4b77dc6afe66c8ee316567ccb1e547c05a4))
+* 文档可以分享给登录的人或任何人，并开启编辑；显示作者和协作者，可以查看修改历史和访问记录 ([105039d](https://github.com/Asra-cyber/aipage/commit/105039d5168e644367b5a379c034e2c64fd24f2b))
+* 新增 aipage shot，截图给 AI 看，并检查图里字太小、文字重叠、流程图画不出来等排版问题 ([9f48c0e](https://github.com/Asra-cyber/aipage/commit/9f48c0ef3b5c1dcb82e857c23f8b51eea54020cf))
+* 更新飞书文档时只改有变化的段落，保留评论和同事的修改，同一段两边都改过才问你 ([94e012d](https://github.com/Asra-cyber/aipage/commit/94e012d1ef7f6adee2699b969a4fbf755c70f7a1))
+* 标题自动编号；同事在飞书里写的评论可以取回来，看过再交给 AI ([0304aca](https://github.com/Asra-cyber/aipage/commit/0304acab1214fbe556d9662f7fa7b0a636820cac))
+
+
+### 修复
+
+* Linux 上短时间内连续更新或重启，不再因为启动太频繁而失败 ([6d6371f](https://github.com/Asra-cyber/aipage/commit/6d6371fa74b10074f60f31f71ab50daa00ab3ae7))
+* 超过 5 个画板的文档转飞书失败，改为分批写入 ([88f67ef](https://github.com/Asra-cyber/aipage/commit/88f67efcda0ac8621bc565597056e6e19cc172bc))
+* 超过 5 个画板的文档转飞书失败，改为分批写入 ([ab61a93](https://github.com/Asra-cyber/aipage/commit/ab61a93cedb9929c35482689a764f915b75364cc))
+
 ## [1.3.1](https://github.com/Asra-cyber/aipage/compare/v1.3.0...v1.3.1) (2026-12-24)
 
 
