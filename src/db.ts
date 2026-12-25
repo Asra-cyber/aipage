@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import type { Snapshot } from './feishu/snapshot.ts'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import type { Mode } from './format/source.ts'
 import type { Share } from './sharing.ts'
@@ -62,6 +63,40 @@ export interface Version {
   updated_at: number
   /** 当前内容的 updated_at 仍是这个值，说明切换之后没有改过 */
   matches: number
+}
+
+/** draft：还没交给 AI；open：等 AI 处理；done：AI 已回复，等用户确认；closed：用户已关闭；ignored：从飞书取回后用户不要的 */
+export type CommentState = 'draft' | 'open' | 'done' | 'closed' | 'ignored'
+
+export interface Note {
+  author: 'user' | 'ai'
+  text: string
+  at: number
+  /** 来自飞书文档里的评论 */
+  from?: 'feishu'
+  /** 是谁写的。文档作者自己写的不记 */
+  by?: string
+}
+
+export interface Comment {
+  id: string
+  doc_id: string
+  /** 对全文、一段文字，还是一整块（图、表格）提的意见 */
+  kind: 'page' | 'text' | 'block'
+  /** 圈中的原文 */
+  quote: string
+  label: string
+  /** 对应源码的第几段到第几段。对全文提的、原文已删掉的是 -1 */
+  first: number
+  last: number
+  state: CommentState
+  /** 交给 AI 那一刻的内容，用来显示改了什么 */
+  before: { text: string; source: string } | null
+  notes: Note[]
+  /** 从飞书取回的：那条评论的 ID，以及已经取回几条回复 */
+  origin: { id: string; replies: number } | null
+  created_at: number
+  updated_at: number
 }
 
 /** 内容是怎么改的：网页上编辑、命令行提交、切换写作方式、恢复旧版本 */
@@ -159,6 +194,27 @@ CREATE TABLE IF NOT EXISTS versions (
   updated_at INTEGER NOT NULL,
   matches INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS clouds (
+  doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+  cloud_id TEXT NOT NULL,
+  snapshot TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS comments (
+  id TEXT PRIMARY KEY,
+  doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  quote TEXT NOT NULL,
+  label TEXT NOT NULL,
+  first INTEGER NOT NULL,
+  last INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  before TEXT NOT NULL,
+  notes TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS comments_by_doc ON comments (doc_id, created_at);
 CREATE TABLE IF NOT EXISTS assets (
   doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
   ref TEXT NOT NULL,
@@ -328,6 +384,42 @@ export class Store {
     this.db.prepare('INSERT OR REPLACE INTO versions (doc_id, html, updated_at, matches) VALUES (?, ?, ?, ?)').run(docId, html, updated_at, matches)
   }
 
+  /** 上次写进飞书文档的内容。换了一篇飞书文档后，之前的记录不再有用 */
+  snapshot(docId: string, cloudId: string): Snapshot | undefined {
+    const row = this.db.prepare('SELECT snapshot FROM clouds WHERE doc_id = ? AND cloud_id = ?').get(docId, cloudId) as { snapshot: string } | undefined
+    return row && JSON.parse(row.snapshot)
+  }
+
+  saveSnapshot(docId: string, cloudId: string, snapshot: Snapshot | undefined) {
+    if (snapshot) this.db.prepare('INSERT OR REPLACE INTO clouds (doc_id, cloud_id, snapshot) VALUES (?, ?, ?)').run(docId, cloudId, JSON.stringify(snapshot))
+    else this.db.prepare('DELETE FROM clouds WHERE doc_id = ?').run(docId)
+  }
+
+  // ── 评论 ──
+
+  comments(docId: string): Comment[] {
+    return this.db.prepare('SELECT * FROM comments WHERE doc_id = ? ORDER BY created_at, id').all(docId).map(parseComment)
+  }
+
+  /** 不检查权限，调用方要先确认这个人能打开评论所在的文档 */
+  comment(id: string): Comment | undefined {
+    const row = this.db.prepare('SELECT * FROM comments WHERE id = ?').get(id)
+    return row && parseComment(row)
+  }
+
+  saveComment(c: Comment) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO comments (id, doc_id, kind, quote, label, first, last, state, before, notes, origin, created_at, updated_at)
+         VALUES (:id, :doc_id, :kind, :quote, :label, :first, :last, :state, :before, :notes, :origin, :created_at, :updated_at)`,
+      )
+      .run({ ...c, before: JSON.stringify(c.before), notes: JSON.stringify(c.notes), origin: JSON.stringify(c.origin) })
+  }
+
+  deleteComment(id: string) {
+    this.db.prepare('DELETE FROM comments WHERE id = ?').run(id)
+  }
+
   // ── 修改历史、协作者和访问记录 ──
 
   latestRevision(docId: string): Revision | undefined {
@@ -425,6 +517,11 @@ export class Store {
   close() {
     this.db.close()
   }
+}
+
+function parseComment(row: unknown): Comment {
+  const r = row as Omit<Comment, 'before' | 'notes' | 'origin'> & { before: string; notes: string; origin: string }
+  return { ...r, before: JSON.parse(r.before), notes: JSON.parse(r.notes), origin: JSON.parse(r.origin) }
 }
 
 function parse(row: unknown): Doc | undefined {

@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { hostname } from 'node:os'
-import { dirname, extname, resolve } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
+import { dirname, extname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { VERSION } from '../version.ts'
+import { findBrowser, withPage } from './browser.ts'
 import { Client, CliError, EXIT } from './client.ts'
+import { INSPECT, OVERFLOW, SETTLE, slices } from './layout.ts'
 
 const HELP = `aipage ${VERSION}：写出和飞书文档一样的 HTML，并转成飞书文档；也可以自由排版
 
@@ -17,12 +20,17 @@ const HELP = `aipage ${VERSION}：写出和飞书文档一样的 HTML，并转�
   guide [feishu|free]        写作说明。不写参数时，按用户在网页上选择的方式
   new <文件>                 生成一份可以直接改的文件，--template 指定模板
   check <文件>               检查格式，列出行号和修改建议
+  shot <文件或 ID>           截图，并检查文字太小、重叠、超出边界等排版问题
 
 保存与转换
   push <文件>                保存并得到网页地址，再次提交同一个文件会更新原来的文档
   publish <文件或 ID>        转成飞书文档
   switch <ID> <feishu|free>  在飞书文档和自由排版之间切换
   export <文件或 ID>         导出可以单独打开的 HTML 文件
+
+按评论修改
+  comments <文件或 ID>       取回用户在网页上提的意见，--wait 等用户提完
+  reply <评论 ID> <说明>     改完后回复，说明改了什么
 
 管理
   share <ID> <范围>          设置谁能打开，--edit 允许编辑
@@ -53,10 +61,20 @@ const COMMAND_HELP: Record<string, string> = {
 从模板生成文件，可用的模板、配色和风格见 aipage guide。--palette 用于飞书文档，--style 用于自由排版。默认用 showcase（飞书文档）或 article（自由排版）。
   --force    覆盖已有的文件
 `,
-  check: `aipage check <文件>
+  check: `aipage check <文件> [--sources]
 
 返回 { ok, title, mode, problems: [{ level, message, hint, lines }], files }。
 error 必须修改，否则内容会丢失或不能转成飞书文档；warning 已经自动处理。有 error 时退出码为 4。
+  --sources    列出没有标来源的数字。文档里用过 source 时总会列出
+`,
+  shot: `aipage shot <文件或 ID> [-o 路径] [--width 像素] [--dark]
+
+用这台电脑上的 Chrome 或 Edge 打开成品，截成图片，同时检查排版。给出文件时会先保存。
+长页面会切成几张，files 是按顺序排列的图片路径，打开就能看到效果。
+problems 列出排版问题和源码行号：流程图没画出来、图里的字太小、文字重叠或显示不全、内容超出屏幕（桌面和手机宽度都会查）、表格太窄、图片没显示、网页脚本出错。
+  -o 路径          图片路径，多张时自动加上序号。默认放在临时目录
+  --width 像素     窗口宽度，默认 1280；看手机上的效果用 390
+  --dark           深色模式
 `,
   push: `aipage push <文件> [--id ID] [--new]
 
@@ -65,16 +83,35 @@ error 必须修改，否则内容会丢失或不能转成飞书文档；warning 
   --id ID    更新指定的文档
   --new      不更新，另存一篇
 `,
-  publish: `aipage publish <文件或 ID> [--folder 链接] [--force] [--new] [--no-wait] [--timeout 秒]
+  publish: `aipage publish <文件或 ID> [--dry-run] [--use here|feishu] [--folder 链接] [--force] [--new] [--no-wait] [--timeout 秒]
 
-转成飞书文档。给出文件时会先保存。已经转换过的会更新同一篇飞书文档，内容没有变化时直接返回。
+转成飞书文档。给出文件时会先保存。已经转换过的会更新同一篇，只改有变化的段落，飞书里的其他修改和评论会保留。
+  --dry-run        只列出会改哪些地方，不写入
+  --use here       同一段两边都改过时，用这里的
+  --use feishu     同一段两边都改过时，保留飞书的
   --folder 链接    新建的飞书文档放进这个飞书文件夹，默认放在“我的空间”
-  --force          飞书文档被改过时，仍然覆盖
+  --force          不管飞书里改了什么，整篇重写。飞书里的修改和评论会丢失
   --new            另建一篇飞书文档
   --no-wait        提交后立即返回
   --timeout 秒     最长等待时间，默认 300
 
-返回的 cloud.url 是飞书文档链接，cloud.notes 是没能写进去的内容。
+返回的 cloud.url 是飞书文档链接，cloud.notes 是没能写进去的内容，plan 是这次改了哪些地方：edited、added、removed 是处数，comments 是会丢失的评论数，kept 是保留下来的飞书里的修改。
+两边都改过同一段时返回 CLOUD_CHANGED，conflicts 列出每一处的 here 和 there，先问用户用哪一边。
+`,
+  comments: `aipage comments <文件或 ID> [--wait] [--timeout 秒]
+
+取回用户在网页上圈出来、并且点了“交给 AI”的意见。每条有 id、quote（圈中的原文）、where、lines（行号）、source（那一段源码）和 notes（往来的话，按时间排列，同事写的带有 name）。
+只有文档的作者可以取。同事的评论，作者看过并交给 AI 之后才会出现在这里。
+  --wait           没有意见时一直等，直到用户点“交给 AI”
+  --timeout 秒     最长等多久，默认 1800
+
+finished 为 true 表示用户没有别的意见了。stale 为 true 表示网页上的内容和本地文件不同，先用 aipage get <ID> -o <文件> --force 取回再改。
+改完先 push，再对每一条运行 aipage reply。
+`,
+  reply: `aipage reply <评论 ID> <说明>
+
+回复一条意见，说明改了什么，或回答用户的问题。回复之后由用户在网页上确认和关闭。说明写 - 表示从标准输入读取。
+返回的 remaining 是还没有回复的条数。
 `,
   switch: `aipage switch <ID> <feishu|free> [--palette 配色] [--style 风格] [--use content|layout]
 
@@ -136,6 +173,31 @@ interface Doc {
   updated_at: string
   cloud: { state: 'none' | 'publishing' | 'ready' | 'failed'; url?: string; outdated?: boolean; stage?: string; progress?: number; error?: string; notes?: string[] }
 }
+interface Plan {
+  edited: number
+  added: number
+  removed: number
+  comments: number
+  kept: { how: 'edited' | 'removed' | 'added'; text: string }[]
+  conflicts: { line: number; here: string; there: string; choice?: string }[]
+}
+interface Task {
+  id: string
+  quote: string
+  where: string
+  lines: number[]
+  source: string
+  notes: { author: 'user' | 'ai'; name?: string; text: string; at: string }[]
+}
+interface Tasks {
+  id: string
+  title: string
+  web_url: string
+  stale?: boolean
+  finished: boolean
+  drafts: number
+  comments: Task[]
+}
 interface Saved extends Doc {
   ok: boolean
   problems: Problem[]
@@ -158,8 +220,8 @@ function parse() {
       options: {
         help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, json: { type: 'boolean' }, url: { type: 'string' },
         template: { type: 'string' }, mode: { type: 'string' }, style: { type: 'string' }, palette: { type: 'string' }, id: { type: 'string' }, new: { type: 'boolean' },
-        force: { type: 'boolean' }, folder: { type: 'string' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
-        output: { type: 'string', short: 'o' }, query: { type: 'string' }, yes: { type: 'boolean' }, edit: { type: 'boolean' }, use: { type: 'string' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
+        force: { type: 'boolean' }, folder: { type: 'string' }, wait: { type: 'boolean' }, 'no-wait': { type: 'boolean' }, timeout: { type: 'string' },
+        output: { type: 'string', short: 'o' }, width: { type: 'string' }, dark: { type: 'boolean' }, query: { type: 'string' }, yes: { type: 'boolean' }, edit: { type: 'boolean' }, use: { type: 'string' }, 'dry-run': { type: 'boolean' }, sources: { type: 'boolean' }, 'no-browser': { type: 'boolean' }, 'device-code': { type: 'string' },
       },
     })
   } catch (err) {
@@ -169,9 +231,22 @@ function parse() {
 
 function fail(err: unknown): never {
   const e = err instanceof CliError ? err : new CliError('INTERNAL', (err as Error).message)
-  if (process.stderr.isTTY) process.stderr.write(`${e.message}\n${e.hint ? `建议：${e.hint}\n` : ''}`)
-  else process.stderr.write(`${JSON.stringify({ error: { code: e.code, message: e.message, hint: e.hint } })}\n`)
+  if (process.stderr.isTTY) process.stderr.write(`${e.message}\n${conflictLines(e.detail.conflicts as Plan['conflicts'] | undefined)}${e.hint ? `建议：${e.hint}\n` : ''}`)
+  else process.stderr.write(`${JSON.stringify({ error: { code: e.code, message: e.message, hint: e.hint, ...e.detail } })}\n`)
   process.exit(e.exitCode)
+}
+
+const conflictLines = (conflicts: Plan['conflicts'] = []) =>
+  conflicts.map((c) => `${c.line ? `第 ${c.line} 行` : '这里删掉的一段'}\n  这里：${c.here || '（删掉了）'}\n  飞书：${c.there || '（删掉了）'}\n`).join('')
+
+const planLines = ({ edited, added, removed, comments, kept }: Plan) => {
+  const counts = [edited && `更新 ${edited} 处`, added && `新增 ${added} 处`, removed && `删除 ${removed} 处`].filter(Boolean)
+  const how = { edited: '改过', removed: '删掉了', added: '新加了' }
+  return [
+    counts.length ? `${counts.join('、')}，其余内容不动` : '内容没有变化',
+    ...(comments ? [`飞书里有 ${comments} 条评论会随着删掉的内容消失`] : []),
+    ...(kept.length ? [`保留飞书里的 ${kept.length} 处修改：`, ...kept.map((k) => `  ${how[k.how]}：${k.text || '图片或表格'}`)] : []),
+  ]
 }
 
 /** 结果只走 stdout，进度只走 stderr，方便程序解析 */
@@ -202,18 +277,39 @@ const docPath = (id: string, rest = '') => `/documents/${encodeURIComponent(id)}
 const openBrowser = (url: string) => execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {})
 
 const problemLines = (problems: Problem[]) =>
-  problems.map((p) => `${p.level === 'error' ? '错误' : '提示'}  第 ${p.lines.join('、')} 行：${p.message}${p.hint ? `。${p.hint}` : ''}`)
+  problems.map((p) => `${p.level === 'error' ? '错误' : '提示'}  ${p.lines.length ? `第 ${p.lines.join('、')} 行：` : ''}${p.message}${p.hint ? `。${p.hint}` : ''}`)
+
+/** 标识一个本地文件，再次提交时据此找到原来的文档 */
+const keyOf = (path: string) => createHash('sha256').update(`${hostname()}\n${resolve(path)}`).digest('hex')
+
+function timeoutOf(fallback: number): number {
+  const value = Number(flags.timeout ?? fallback)
+  if (!Number.isInteger(value) || value <= 0) throw new CliError('INVALID_ARGUMENT', '--timeout 需要正整数')
+  return value * 1000
+}
+
+/** 源码里引用的数据文件，内容随源码一起送去检查 */
+function dataFiles(html: string, base: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [, ref] of html.matchAll(/<(?:chart|table)\b[^>]*?\sdata\s*=\s*["']([^"']+)["']/gi)) {
+    const file = localFile(ref!, base)
+    if (file && statSync(file).size <= 2 * 1024 * 1024) out[ref!] = readFileSync(file, 'utf8')
+  }
+  return out
+}
+const localFile = (ref: string, base: string) => [ref, safeDecode(ref)].map((r) => resolve(base, r.replace(/[?#].*$/, ''))).find((p) => statSync(p, { throwIfNoEntry: false })?.isFile())
 
 /** 保存文件，并上传新增或改过的图片和附件 */
 async function push(path: string): Promise<Saved> {
   const html = readInput(path)
-  const key = path === '-' || flags.new ? '' : createHash('sha256').update(`${hostname()}\n${resolve(path)}`).digest('hex')
-  const saved = await (flags.id ? client.json<Saved>('PUT', docPath(flags.id), { html }) : client.json<Saved>('POST', '/documents', { html, key }))
+  const key = path === '-' || flags.new ? '' : keyOf(path)
   const base = path === '-' ? process.cwd() : dirname(resolve(path))
+  const data = dataFiles(html, base)
+  const saved = await (flags.id ? client.json<Saved>('PUT', docPath(flags.id), { html, data }) : client.json<Saved>('POST', '/documents', { html, key, data }))
   for (const file of saved.files) {
     // 只读取源码里确实写着的地址，服务端不能借此索要别的文件
     if (!html.includes(file.ref) && !html.includes(file.ref.replaceAll('&', '&amp;'))) continue
-    const local = [file.ref, safeDecode(file.ref)].map((ref) => resolve(base, ref.replace(/[?#].*$/, ''))).find((p) => statSync(p, { throwIfNoEntry: false })?.isFile())
+    const local = localFile(file.ref, base)
     if (!local) {
       if (!file.hash) saved.problems.push({ level: 'error', message: `找不到文件：${file.ref}`, hint: '检查路径，相对路径以 HTML 文件所在的目录为准', lines: linesOf(html, file.ref) })
       continue
@@ -270,15 +366,59 @@ const COMMANDS: Record<string, () => Promise<void>> = {
   async check() {
     const path = oneArg('文件')
     const html = readInput(path)
-    const result = await client.json<{ ok: boolean; title: string; mode: string; problems: Problem[]; files: string[] }>('POST', '/check', { html })
     const base = path === '-' ? process.cwd() : dirname(resolve(path))
+    const result = await client.json<{ ok: boolean; title: string; mode: string; problems: Problem[]; files: string[] }>('POST', '/check', { html, data: dataFiles(html, base), sources: Boolean(flags.sources) })
     for (const ref of result.files) {
-      if ([ref, safeDecode(ref)].some((r) => existsSync(resolve(base, r.replace(/[?#].*$/, ''))))) continue
+      if (localFile(ref, base)) continue
       result.problems.push({ level: 'error', message: `找不到文件：${ref}`, hint: '相对路径以 HTML 文件所在的目录为准', lines: linesOf(html, ref) })
       result.ok = false
     }
     print(result, problemLines(result.problems).join('\n') || `没有问题：《${result.title}》`)
     if (!result.ok) process.exitCode = EXIT.invalid
+  },
+
+  async shot() {
+    const ref = oneArg('文件或文档 ID')
+    const width = Number(flags.width ?? 1280)
+    if (!Number.isInteger(width) || width < 280 || width > 3000) throw new CliError('INVALID_ARGUMENT', '--width 需要 280 到 3000 之间的整数')
+    findBrowser()
+    const id = await resolveDoc(ref)
+    const { title } = await client.json<Doc>('GET', docPath(id))
+    const dir = mkdtempSync(join(tmpdir(), 'aipage-shot-'))
+    const source = join(dir, 'page.html')
+    writeFileSync(source, new Uint8Array(await (await client.request('GET', docPath(id, '/export?lines=1'))).arrayBuffer()))
+    const target = flags.output ? resolve(flags.output) : join(dir, 'page.png')
+    const files: string[] = []
+    try {
+      const problems = await withPage(pathToFileURL(source).href, { width, height: width < 600 ? 844 : 900, dark: Boolean(flags.dark) }, async (page) => {
+        await page.run(SETTLE)
+        const { height, problems, solid } = await page.run<{ height: number; problems: Problem[]; solid: [number, number][] }>(INSPECT)
+        const parts = slices(Math.min(height, 30_000), solid, 1500)
+        for (const [i, part] of parts.entries()) {
+          const { data } = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: part.top, width, height: part.height, scale: 1 } })
+          const file = parts.length > 1 ? target.replace(/(\.png)?$/i, `-${i + 1}.png`) : target.replace(/(\.png)?$/i, '.png')
+          mkdirSync(dirname(file), { recursive: true })
+          writeFileSync(file, Buffer.from(data as string, 'base64'))
+          files.push(file)
+        }
+        type Extra = { extra: number; line: number; tag: string } | null
+        const wide = (found: Extra, where: string) => {
+          if (found) problems.push({ level: 'warning', message: `${where}有内容超出屏幕 ${found.extra} 像素${found.tag ? `（<${found.tag}>）` : ''}`, hint: '用百分比或 max-width 限制宽度，长内容允许换行', lines: found.line ? [found.line] : [] })
+        }
+        wide(await page.run<Extra>(OVERFLOW), width < 600 ? '手机上' : '')
+        if (width >= 600) {
+          await page.size(390, 844)
+          await sleep(200)
+          wide(await page.run<Extra>(OVERFLOW), '手机上')
+        }
+        for (const message of new Set(page.errors)) problems.push({ level: 'warning', message: `网页脚本出错：${message}`, lines: [] })
+        return problems
+      })
+      print({ id, title, files, width, problems }, [...files, ...(problems.length ? problemLines(problems) : ['没有发现排版问题'])].join('\n'))
+    } finally {
+      // 图片放在别处时，临时目录不再有用
+      rmSync(files.some((f) => f.startsWith(dir)) ? source : dir, { recursive: true, force: true })
+    }
   },
 
   async push() {
@@ -289,11 +429,17 @@ const COMMANDS: Record<string, () => Promise<void>> = {
 
   async publish() {
     const ref = oneArg('文件或文档 ID')
-    const timeout = Number(flags.timeout ?? 300)
-    if (!Number.isInteger(timeout) || timeout <= 0) throw new CliError('INVALID_ARGUMENT', '--timeout 需要正整数')
+    const timeout = timeoutOf(300)
     const id = await resolveDoc(ref)
-    let doc = await client.json<Doc>('POST', docPath(id, '/publish'), { as_new: Boolean(flags.new), force: Boolean(flags.force), folder: flags.folder })
-    const deadline = Date.now() + timeout * 1000
+    const options = { as_new: Boolean(flags.new), force: Boolean(flags.force), folder: flags.folder, use: flags.use }
+    if (flags['dry-run']) {
+      const { title, plan } = await client.json<Doc & { plan?: Plan }>('POST', docPath(id, '/publish'), { ...options, preview: true })
+      const conflicts = plan?.conflicts.filter((c) => !c.choice) ?? []
+      return print({ id, title, plan: plan ?? null }, plan ? [...planLines(plan), ...(conflicts.length ? [`有 ${conflicts.length} 处两边都改过：`, conflictLines(conflicts).trimEnd()] : [])].join('\n') : '会写一篇完整的飞书文档')
+    }
+    let doc = await client.json<Doc & { plan?: Plan }>('POST', docPath(id, '/publish'), options)
+    const { plan } = doc
+    const deadline = Date.now() + timeout
     while (doc.cloud.state === 'publishing' && !flags['no-wait']) {
       if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${doc.cloud.stage} ${doc.cloud.progress}%`)
       if (Date.now() > deadline) throw new CliError('TIMEOUT', '等待超时，转换仍在后台继续', `稍后再运行 aipage publish ${id}`)
@@ -303,7 +449,48 @@ const COMMANDS: Record<string, () => Promise<void>> = {
     if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
     if (doc.cloud.state === 'failed') throw new CliError('PUBLISH_FAILED', `转换失败：${doc.cloud.error}`, `aipage publish ${id}`)
     const { title, web_url, cloud } = doc
-    print({ id, title, web_url, cloud }, cloud.state === 'publishing' ? '已提交，正在后台转换' : [`《${title}》`, cloud.url, ...(cloud.notes ?? [])].join('\n'))
+    print({ id, title, web_url, cloud, ...(plan ? { plan } : {}) }, cloud.state === 'publishing' ? '已提交，正在后台转换' : [`《${title}》`, cloud.url, ...(plan ? planLines(plan) : []), ...(cloud.notes ?? [])].join('\n'))
+  },
+
+  async comments() {
+    const ref = oneArg('文件或文档 ID')
+    const timeout = timeoutOf(1800)
+    const file = isId(ref) ? undefined : readInput(ref)
+    const id = file === undefined ? ref : (await client.json<{ documents: Doc[] }>('GET', `/documents?key=${keyOf(ref)}`)).documents[0]?.id
+    if (!id) throw new CliError('NOT_FOUND', `这个文件还没有提交过：${ref}`, `先运行 aipage push ${ref}，或写文档 ID`)
+    const query = new URLSearchParams({ agent: '1', ...(flags.wait ? { wait: '1' } : {}), ...(file === undefined ? {} : { hash: createHash('sha256').update(file).digest('hex') }) })
+    const fetchTasks = () => client.json<Tasks>('GET', docPath(id, `/comments?${query}`))
+    let result = await fetchTasks()
+    if (flags.wait && !result.comments.length) {
+      if (process.stderr.isTTY) process.stderr.write(`等用户在 ${result.web_url} 提意见\n`)
+      for (const deadline = Date.now() + timeout; !result.comments.length && !result.finished; ) {
+        if (Date.now() > deadline) throw new CliError('TIMEOUT', '用户还没有提交意见', `aipage comments ${ref} --wait`)
+        await sleep(2000)
+        try {
+          result = await fetchTasks()
+        } catch (err) {
+          // 等待期间服务重启或网络断开，恢复后继续
+          if (!(err instanceof CliError && err.code === 'SERVICE_UNAVAILABLE')) throw err
+        }
+      }
+    }
+    const next = result.stale && result.comments.length ? `网页上的内容和本地文件不同，先运行 aipage get ${id} -o ${ref} --force 取回，再修改`
+      : result.comments.length ? '改完先提交，再对每一条运行 aipage reply <评论 ID> "说明"'
+      : result.finished ? '用户没有别的意见了'
+      : result.drafts ? `用户还有 ${result.drafts} 条没有交给 AI，请用户在网页上点“交给 AI”` : '没有待处理的意见'
+    const lines = result.comments.flatMap((t) => [
+      `${t.id}  ${t.where}${t.lines.length ? `，第 ${t.lines.join('–')} 行` : ''}${t.quote ? `：「${t.quote.replace(/\s+/g, ' ').slice(0, 60)}」` : ''}`,
+      ...t.notes.map((n) => `          ${n.author === 'ai' ? 'AI：' : n.name ? `${n.name}：` : ''}${n.text.replaceAll('\n', '\n          ')}`),
+    ])
+    print({ ...result, next }, [...lines, next].join('\n'))
+  },
+
+  async reply() {
+    const [id, words] = args
+    if (!id || !words || args.length > 2) throw new CliError('INVALID_ARGUMENT', '需要指定评论 ID 和说明，说明用引号括起来', 'aipage reply --help')
+    const text = words === '-' ? readFileSync(0, 'utf8') : words
+    const result = await client.json<{ id: string; remaining: number }>('POST', `/comments/${encodeURIComponent(id)}/replies`, { text })
+    print(result, `已回复${result.remaining ? `，还有 ${result.remaining} 条没有回复` : '，全部回复完了'}`)
   },
 
   async switch() {

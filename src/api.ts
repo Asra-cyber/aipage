@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto'
 import { type Context, Hono } from 'hono'
 import type { Auth, Viewer } from './auth.ts'
 import { type Config, isConfigured } from './config.ts'
 import type { Doc, Settings, Store } from './db.ts'
 import { ApiError } from './errors.ts'
 import { exportHtml, exportMarkdown, fileTitle, tocNav } from './export.ts'
+import type { Side } from './feishu/sync.ts'
 import type { EditNode } from './format/editable.ts'
 import { LANGUAGES } from './format/languages.ts'
 import { languageId } from './format/names.ts'
@@ -95,10 +97,15 @@ export function privateApi(config: Config, store: Store, library: Library) {
     if (typeof html !== 'string' || !html.trim()) throw new ApiError(400, 'INVALID_ARGUMENT', '缺少 HTML 内容')
     return { html, rest }
   }
+  /** 引用的数据文件的内容，随源码一起送来检查 */
+  const dataFrom = (value: unknown): Record<string, string> =>
+    value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter((e): e is [string, string] => typeof e[1] === 'string')) : {}
   /** files 里带上已有文件的摘要，命令行据此只上传新增和改过的 */
   const saved = (doc: Doc, inspection: Inspection, role?: Role) => {
     const have = new Map(store.assets(doc.id).map((a) => [a.ref, a.file.split('.')[0]]))
-    return { ...summary(doc, config.baseUrl, role), ...verdict(inspection.problems), files: inspection.files.map((ref) => ({ ref, hash: have.get(ref) ?? null })) }
+    // 按评论修改是作者的事，不提示其他人
+    const comments = (role ?? 'owner') === 'owner' ? library.review.counts(doc.id) : undefined
+    return { ...summary(doc, config.baseUrl, role), ...(comments ? { comments } : {}), ...verdict(inspection.problems), files: inspection.files.map((ref) => ({ ref, hash: have.get(ref) ?? null })) }
   }
 
   api.get('/me', (c) => {
@@ -143,15 +150,19 @@ export function privateApi(config: Config, store: Store, library: Library) {
   })
 
   api.post('/check', async (c) => {
-    const { html } = await htmlFrom(c.req.json())
-    const { title, mode, style, problems, files } = library.inspect(html)
+    const { html, rest } = await htmlFrom(c.req.json())
+    const { title, mode, style, problems, files } = library.inspect(html, { data: dataFrom(rest.data), sources: rest.sources === true })
     return c.json({ title, mode, ...(mode === 'free' ? { style } : { palette: style }), ...verdict(problems), files })
   })
 
   // ── 文档 ──
 
   api.get('/documents', (c) => {
-    const { query = '', mode = '' } = c.req.query()
+    const { query = '', mode = '', key } = c.req.query()
+    if (key) {
+      const doc = store.docByKey(c.get('viewer').owner, key)
+      return c.json({ documents: doc ? [summary(doc, config.baseUrl)] : [] })
+    }
     const words = query.toLowerCase().split(/\s+/).filter(Boolean)
     const docs = store.docs(c.get('viewer').owner).filter((d) => {
       const text = `${d.title} ${d.excerpt}`.toLowerCase()
@@ -163,20 +174,20 @@ export function privateApi(config: Config, store: Store, library: Library) {
   /** key 标识来源文件，相同时更新原来的文档 */
   api.post('/documents', async (c) => {
     const { html, rest } = await htmlFrom(c.req.json())
-    const { doc, inspection } = await library.save(c.get('viewer'), html, { key: typeof rest.key === 'string' ? rest.key : '', via: c.get('via') })
+    const { doc, inspection } = await library.save(c.get('viewer'), html, { key: typeof rest.key === 'string' ? rest.key : '', data: dataFrom(rest.data), via: c.get('via') })
     return c.json(saved(doc, inspection))
   })
 
   api.get('/documents/:id', async (c) => {
     const { doc, role } = await open(c, 'editor')
-    const { toc, ...inspection } = library.inspect(doc.html)
+    const { toc, ...inspection } = library.inspect(doc.html, { docId: doc.id })
     return c.json({ ...saved(doc, { ...inspection, toc }, role), toc })
   })
 
   api.put('/documents/:id', async (c) => {
-    const { html } = await htmlFrom(c.req.json())
+    const { html, rest } = await htmlFrom(c.req.json())
     const { doc: before, role } = await open(c, 'editor')
-    const { doc, inspection } = await library.save(c.get('viewer'), html, { doc: before, via: c.get('via') })
+    const { doc, inspection } = await library.save(c.get('viewer'), html, { doc: before, data: dataFrom(rest.data), via: c.get('via') })
     return c.json(saved(doc, inspection, role))
   })
 
@@ -221,7 +232,7 @@ export function privateApi(config: Config, store: Store, library: Library) {
 
   /** 编辑器需要跟着变的部分：作者和协作者、目录、问题 */
   const around = (doc: Doc, role: Role, viewer: Viewer, inspection: Inspection) => ({
-    ...summary(doc, config.baseUrl, role), byline: byline(doc, library.people(doc, viewer), config.timeZone).value, avatars: avatars(library.people(doc, viewer)).value, problems: library.locate(inspection), toc: inspection.toc, toc_html: tocNav(inspection.toc)?.value ?? '',
+    ...summary(doc, config.baseUrl, role), byline: byline(doc, library.people(doc, viewer), config.timeZone).value, avatars: avatars(library.people(doc, viewer)).value, problems: library.locate(doc, inspection), toc: inspection.toc, toc_html: tocNav(inspection.toc)?.value ?? '',
   })
 
   api.get('/documents/:id/content', async (c) => {
@@ -271,7 +282,7 @@ export function privateApi(config: Config, store: Store, library: Library) {
     const doc = await find(c, 'reader')
     const format = c.req.query('format') || 'html'
     if (format !== 'html' && format !== 'md') throw new ApiError(400, 'INVALID_ARGUMENT', `不能导出成「${format}」`, '可选 html、md')
-    const { name, type, body } = format === 'md' ? await exportMarkdown(library, doc, config.timeZone) : { name: `${fileTitle(doc)}.html`, type: 'text/html; charset=utf-8', body: await exportHtml(library, doc) }
+    const { name, type, body } = format === 'md' ? await exportMarkdown(library, doc, config.timeZone) : { name: `${fileTitle(doc)}.html`, type: 'text/html; charset=utf-8', body: await exportHtml(library, doc, c.req.query('lines') === '1') }
     return c.body(body as string | Uint8Array<ArrayBuffer>, 200, {
       'content-type': type,
       'content-disposition': `attachment; filename="document.${name.split('.').pop()}"; filename*=UTF-8''${encodeURIComponent(name)}`,
@@ -280,15 +291,114 @@ export function privateApi(config: Config, store: Store, library: Library) {
 
   api.put('/documents/:id/files', async (c) => {
     const doc = await find(c, 'editor')
-    const { ref, file, size } = await library.saveAsset(doc, c.req.query('ref') ?? '', new Uint8Array(await c.req.arrayBuffer()))
+    const { ref, file, size } = await library.saveAsset(doc, c.req.query('ref') ?? '', new Uint8Array(await c.req.arrayBuffer()), c.get('via') === 'cli' ? c.get('viewer') : undefined)
     return c.json({ ref, file, size })
+  })
+
+  // ── 评论 ──
+  // 能打开文档并且登录了的人都能评论。交给 AI、取回飞书里的评论，以及 AI 取走和回复，都只有作者可以
+
+  const nameOf = (user: string) => (library.local ? undefined : library.person(user)?.name)
+  const known = <T extends { guest?: boolean }>(found: T): T => {
+    if (found.guest) throw new ApiError(401, 'AUTH_REQUIRED', '登录后才能评论')
+    return found
+  }
+  /** 按评论 ID 打开：先看能不能打开它所在的文档。看不到的评论和不存在的结果一样 */
+  const openComment = async (c: Context<Env>) => {
+    const id = c.req.param('id')!
+    const user = c.get('viewer').owner
+    const at = store.comment(id)
+    const found = at && (await library.access(c.get('viewer'), at.doc_id))
+    // 核对身份可能要一会儿，其间评论可能变了
+    const comment = found && store.comment(id)
+    if (!comment || !library.review.visible(found.doc, comment, user)) throw new ApiError(404, 'NOT_FOUND', `没有找到评论「${id}」`, '用 aipage comments <文件或 ID> 查看待处理的评论')
+    return { ...known(found), comment, can: library.review.rights(found.doc, comment, user) }
+  }
+  const must = (allowed: boolean, message: string) => {
+    if (!allowed) throw new ApiError(403, 'FORBIDDEN', message)
+  }
+  const byUser = (c: Context<Env>) => {
+    if (c.get('via') !== 'web') throw new ApiError(403, 'USER_ONLY', '提意见、关闭和删除评论，由用户在网页上完成', '改完后用 aipage reply 回复')
+  }
+
+  /** 网页取全部评论；agent=1 是命令行取待处理的，hash 是本地文件的摘要 */
+  api.get('/documents/:id/comments', async (c) => {
+    const { agent, wait, hash } = c.req.query()
+    const { doc } = known(await open(c, agent === '1' ? 'owner' : 'reader'))
+    const user = c.get('viewer').owner
+    if (agent !== '1') return c.json({ version: doc.updated_at, by_me: (doc.updated_by || doc.owner) === user, agent: library.review.agent(doc), comments: library.review.view(doc, user, nameOf) })
+    const { finished, tasks } = library.review.tasks(doc, wait === '1', nameOf)
+    const stale = hash && hash !== createHash('sha256').update(doc.html).digest('hex')
+    return c.json({ id: doc.id, title: doc.title, web_url: `${config.baseUrl}/d/${doc.id}/`, ...(stale ? { stale: true } : {}), finished, drafts: library.review.counts(doc.id)?.draft ?? 0, comments: tasks.map((t) => ({ ...t, notes: t.notes.map((n) => ({ ...n, at: iso(n.at) })) })) })
+  })
+
+  api.post('/documents/:id/comments', async (c) => {
+    byUser(c)
+    const { text, pick, version } = await c.req.json<{ text?: string; pick?: object; version?: number }>()
+    const { doc } = known(await open(c, 'reader'))
+    if (pick && version !== undefined && version !== doc.updated_at) throw new ApiError(409, 'OUTDATED', '内容刚刚更新过，请刷新后重新圈选')
+    return c.json({ id: library.review.add(doc, text, pick, c.get('viewer').owner).id })
+  })
+  api.post('/documents/:id/comments/submit', async (c) => {
+    byUser(c)
+    const { seen } = (await c.req.json().catch(() => ({}))) as { seen?: number }
+    return c.json({ submitted: library.review.submit(await find(c), Number(seen) || 0) })
+  })
+  /** 把飞书文档里的评论取回来，先放进草稿 */
+  api.post('/documents/:id/comments/pull', async (c) => {
+    byUser(c)
+    return c.json({ pulled: await library.pullComments(c.get('viewer'), await find(c)) })
+  })
+  api.post('/documents/:id/comments/finish', async (c) => {
+    byUser(c)
+    library.review.finish(await find(c))
+    return c.json({ ok: true })
+  })
+  api.post('/comments/:id/replies', async (c) => {
+    const { text } = await c.req.json<{ text?: string }>()
+    const { doc, role, comment, can } = await openComment(c)
+    const person = c.get('via') === 'web'
+    if (person) must(can.reply, comment.state === 'open' ? '已经交给 AI，等它改完再回复' : '这条评论已经关闭')
+    else must(role === 'owner', '只有文档的作者可以让 AI 处理评论')
+    const { id, state } = library.review.reply(doc, comment, text, person ? c.get('viewer').owner : undefined)
+    return c.json({ id, state, remaining: store.comments(doc.id).filter((x) => x.state === 'open').length })
+  })
+  api.put('/comments/:id', async (c) => {
+    byUser(c)
+    const { text, closed } = await c.req.json<{ text?: string; closed?: boolean }>()
+    const { doc, comment, can } = await openComment(c)
+    if (text !== undefined) {
+      must(can.edit, '只能修改自己写的评论')
+      library.review.edit(doc, comment, text, c.get('viewer').owner)
+    } else {
+      must(can.manage, '只有文档的作者和写评论的人可以这样做')
+      if (closed) library.review.close(comment)
+      else library.review.reopen(comment)
+    }
+    return c.json({ id: comment.id })
+  })
+  api.delete('/comments/:id', async (c) => {
+    byUser(c)
+    const { comment, can } = await openComment(c)
+    must(can.manage, '只有文档的作者和写评论的人可以删除')
+    library.review.remove(comment)
+    return c.json({ id: comment.id, deleted: true })
   })
 
   api.post('/documents/:id/publish', async (c) => {
     const doc = await find(c)
-    const body = (await c.req.json().catch(() => ({}))) as { as_new?: boolean; force?: boolean; folder?: string }
-    const next = await library.publish(c.get('viewer'), doc, { asNew: body.as_new === true, force: body.force === true, folder: body.folder?.trim() })
-    return c.json(summary(next, config.baseUrl))
+    const body = (await c.req.json().catch(() => ({}))) as { as_new?: boolean; force?: boolean; folder?: string; use?: unknown; choices?: Record<string, unknown>; preview?: boolean }
+    const side = (value: unknown): Side | undefined => {
+      if (value === undefined || value === 'here' || value === 'feishu') return value
+      throw new ApiError(400, 'INVALID_ARGUMENT', `use 不能是「${value}」`, '可选 here（用这里的）、feishu（保留飞书的）')
+    }
+    const choices: Record<string, Side> = {}
+    for (const [id, value] of Object.entries(body.choices ?? {})) choices[id] = side(value) ?? 'feishu'
+    const { doc: next, plan } = await library.publish(c.get('viewer'), doc, {
+      asNew: body.as_new === true, force: body.force === true, folder: body.folder?.trim(), use: side(body.use), choices, preview: body.preview === true,
+    })
+    const comments = library.review.counts(doc.id)
+    return c.json({ ...summary(next, config.baseUrl), ...(comments ? { comments } : {}), ...(plan ? { plan } : {}) })
   })
 
   return api

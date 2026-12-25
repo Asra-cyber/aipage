@@ -173,13 +173,12 @@ describe('再次转换', () => {
     assert.equal(t.mock.docs.get(another.url.split('/').pop())!.folder, 'FoLdErToKeN12')
   })
 
-  it('飞书文档被人改过时先询问，确认后才覆盖', async () => {
+  it('--force 不管飞书里改了什么，整篇重写', async () => {
     const { json: doc } = await t.api('POST', '/documents', { html: page('<p>原文</p>') })
     const cloudId = (await t.publish(doc.id)).json.cloud.url.split('/').pop()
-    t.mock.docs.get(cloudId)!.revision++
-    const refused = await t.publish(doc.id)
-    assert.deepEqual([refused.status, refused.error.code], [409, 'CLOUD_CHANGED'])
+    t.mock.edit(cloudId, (blocks) => ([...blocks.values()][1]!.text.elements[0].text_run.content = '飞书里改过'))
     assert.equal((await t.publish(doc.id, { force: true })).json.cloud.state, 'ready')
+    assert.deepEqual(t.mock.outline(cloudId).map((b) => b.text.elements[0].text_run.content), ['原文'])
   })
 
   it('更新中途失败时，飞书文档保持原来的内容', async () => {

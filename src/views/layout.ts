@@ -18,6 +18,7 @@ const ICONS = {
   more: '<g fill="currentColor" stroke="none"><circle cx="4.500" cy="10" r="1.500"/><circle cx="10" cy="10" r="1.500"/><circle cx="15.500" cy="10" r="1.500"/></g>',
   share: '<path d="M11 4.500 16.500 9 11 13.500V11c-4 0-6 1.200-7.500 4C3.800 10.500 6 7.300 11 7Z"/>',
   trash: '<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.600L14 6"/>',
+  comment: '<path d="M3.500 4.500h13v9.500H9L5.500 17v-3h-2z"/>',
 } as const
 
 export const icon = (name: keyof typeof ICONS) =>

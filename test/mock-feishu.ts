@@ -79,6 +79,8 @@ function checkElements(elements: any[]) {
   }
 }
 
+const commentIds = (e: any): string[] => Object.values<any>(e)[0]?.text_element_style?.comment_ids ?? []
+
 function checkNesting(type: number, children: MockBlock[]) {
   const types = children.map((c) => c.block_type)
   if (type === 32) check(!types.some((t) => [31, 30, 18].includes(t)), 1770041, '单元格里不能放表格')
@@ -112,6 +114,7 @@ export function mockFeishu(options: MockOptions = {}) {
   const sheets = new Map<string, { rows: number; cols: number; values: any[][]; merges: string[]; styles: any[]; frozen: number }>()
   const bases = new Map<string, { fields: any[]; records: any[] }>()
   const replies = new Map<string, unknown>()
+  const remarks: { doc: string; comment_id: string; quote: string; is_whole?: boolean; is_solved?: boolean; replies: string[] }[] = []
   let serial = 0
   const newId = (prefix: string) => `${prefix}${String(++serial).padStart(20, '0')}`
 
@@ -269,7 +272,8 @@ export function mockFeishu(options: MockOptions = {}) {
     return ok({})
   })
   app.get('/open-apis/docx/v1/documents/:doc/blocks', (c) => {
-    const items = [...docOf(c.req.param('doc')).blocks.values()]
+    const doc = docOf(c.req.param('doc'))
+    const items = [...doc.blocks.values()].map((b) => shown(doc, b))
     const start = Number(c.req.query('page_token') ?? 0)
     const end = start + 50 // 小分页，确保翻页逻辑被覆盖
     return ok({ items: items.slice(start, end), has_more: end < items.length, page_token: String(end) })
@@ -280,7 +284,7 @@ export function mockFeishu(options: MockOptions = {}) {
     const parent = doc.blocks.get(c.req.param('block'))
     const { children_id: roots, descendants, index } = await c.req.json<{ children_id: string[]; descendants: any[]; index: number }>()
     check(parent, 1770002, '父块不存在')
-    check(index === -1, 1770001, '测试只支持追加')
+    check(index >= -1 && index <= parent!.children.length, 1770001, `插入位置不正确：${index}`)
     check(roots.length >= 1 && roots.length <= 1000 && descendants.length <= 1000, 1770007, '超过 1000 个块')
     const byId = new Map(descendants.map((d) => [d.block_id, d]))
     check(byId.size === descendants.length, 1770019, '临时 ID 重复')
@@ -309,7 +313,7 @@ export function mockFeishu(options: MockOptions = {}) {
     }
     const created = roots.map((id) => visit(id, parent!.block_id))
     check(!byId.size, 1770006, '有块没有挂到任何父块上')
-    parent!.children.push(...created.map((b) => b.block_id))
+    parent!.children.splice(index === -1 ? parent!.children.length : index, 0, ...created.map((b) => b.block_id))
     checkNesting(parent!.block_type, parent!.children.map((id) => doc.blocks.get(id)!))
     doc.revision++
     return ok({ children: created, document_revision_id: doc.revision, block_id_relations: relations })
@@ -334,16 +338,92 @@ export function mockFeishu(options: MockOptions = {}) {
       doc.blocks.delete(id)
     }
     parent.children.splice(start, end - start).forEach(drop)
+    check(![19, 25, 32].includes(parent.block_type) || parent.children.length, 1770006, '容器不能为空')
     doc.revision++
     return ok({ document_revision_id: doc.revision })
   })
+
+  function changeTable(doc: MockDoc, block: MockBlock, action: string, body: any) {
+    const p = block.table.property
+    const cell = (): string => {
+      const made: MockBlock = { block_id: newId('blk'), block_type: 32, parent_id: block.block_id, children: [], table_cell: {} }
+      const blank: MockBlock = { block_id: newId('blk'), block_type: 2, parent_id: made.block_id, children: [], text: { elements: [{ text_run: { content: '' } }], style: {} } }
+      made.children.push(blank.block_id)
+      doc.blocks.set(made.block_id, made)
+      doc.blocks.set(blank.block_id, blank)
+      return made.block_id
+    }
+    const drop = (id: string) => {
+      doc.blocks.get(id)!.children.forEach(drop)
+      doc.blocks.delete(id)
+    }
+    const rows = Array.from({ length: p.row_size }, (_, r) => block.children.slice(r * p.column_size, (r + 1) * p.column_size))
+    if (action === 'insert_table_row') {
+      check(body.row_index >= -1 && body.row_index < p.row_size, 1770001, '行号不正确')
+      rows.splice(body.row_index === -1 ? rows.length : body.row_index, 0, Array.from({ length: p.column_size }, cell))
+    } else if (action === 'insert_table_column') {
+      check(body.column_index >= -1 && body.column_index < p.column_size, 1770001, '列号不正确')
+      const at = body.column_index === -1 ? p.column_size : body.column_index
+      for (const row of rows) row.splice(at, 0, cell())
+      p.column_width.splice(at, 0, 100)
+    } else if (action === 'delete_table_rows') {
+      check(body.row_start_index < body.row_end_index && body.row_end_index <= p.row_size && body.row_end_index - body.row_start_index < p.row_size, 1770001, '删除的行不正确')
+      rows.splice(body.row_start_index, body.row_end_index - body.row_start_index).flat().forEach(drop)
+    } else if (action === 'delete_table_columns') {
+      check(body.column_start_index < body.column_end_index && body.column_end_index <= p.column_size, 1770001, '删除的列不正确')
+      const n = body.column_end_index - body.column_start_index
+      for (const row of rows) row.splice(body.column_start_index, n).forEach(drop)
+      p.column_width.splice(body.column_start_index, n)
+    } else if (body.column_index !== undefined) {
+      check(body.column_width >= 50 && body.column_index < p.column_size, 1770001, '列宽不正确')
+      p.column_width[body.column_index] = body.column_width
+    } else Object.assign(p, body)
+    block.children = rows.flat()
+    p.row_size = rows.length
+    p.column_size = rows[0]!.length
+  }
+
+  /** 真实接口返回时会补上默认值，加过评论的文字会带上评论 ID */
+  function shown(doc: MockDoc, block: MockBlock) {
+    const out = structuredClone(block) as any
+    const key = block.block_type === 1 ? 'page' : KEYS[block.block_type]!
+    if (block.block_type === 1) out.page = { elements: [{ text_run: { content: doc.title } }], style: { align: 1 } }
+    if (out[key]?.elements) {
+      for (const e of out[key].elements) {
+        const body = Object.values<any>(e)[0]
+        body.text_element_style = { bold: false, italic: false, strikethrough: false, underline: false, inline_code: false, ...body.text_element_style }
+      }
+      out[key].style = { align: 1, ...(block.block_type === 1 ? {} : { folded: false }), ...out[key].style }
+      const ids = [...new Set(out[key].elements.flatMap((e: any) => commentIds(e)))]
+      if (ids.length) out.comment_ids = ids
+    }
+    if (block.block_type === 31) {
+      const { column_size: cols } = block.table.property
+      out.table.property.merge_info = block.children.map((_, i) => {
+        const m = (block.merges ?? []).find(([r, , c]: number[]) => r! * cols + c! === i)
+        return m ? { row_span: m[1] - m[0], col_span: m[3] - m[2] } : { row_span: 1, col_span: 1 }
+      })
+    }
+    delete out.merges
+    if (!out.children.length) delete out.children
+    return out
+  }
 
   function update(doc: MockDoc, id: string, request: any) {
     const block = doc.blocks.get(id)
     check(block, 1770002, `块不存在：${id}`)
     const [[action, body]] = Object.entries<any>(request).filter(([k]) => k !== 'block_id') as [[string, any]]
-    if (action === 'update_text_elements') {
+    if (action === 'update_text_elements' || action === 'update_text') {
       checkElements(body.elements)
+      const now = block!.block_type === 1 ? [] : block![KEYS[block!.block_type]!].elements
+      const allowed = new Set(now.flatMap((e: any) => commentIds(e)))
+      check(body.elements.every((e: any) => commentIds(e).every((x) => allowed.has(x))), 1770001, '只能使用这个块里已有的评论')
+      if (action === 'update_text') {
+        const names: Record<number, string> = { 1: 'align', 2: 'done', 3: 'folded', 4: 'language', 5: 'wrap', 6: 'background_color', 7: 'indentation_level' }
+        check(body.fields.length && body.fields.every((f: number) => names[f] && body.style[names[f]] !== undefined), 1770001, '样式字段不正确')
+        check(!body.fields.includes(3) || block!.children.length, 1770024, '没有子块的内容不能折叠')
+        for (const f of body.fields) (block![KEYS[block!.block_type]!].style ??= {})[names[f]!] = body.style[names[f]!]
+      }
       if (block!.block_type === 1) doc.title = body.elements[0].text_run.content
       else block![KEYS[block!.block_type]!].elements = body.elements
     } else if (action === 'replace_image' || action === 'replace_file') {
@@ -357,6 +437,12 @@ export function mockFeishu(options: MockOptions = {}) {
       const { row_size, column_size } = block!.table.property
       check(body.row_end_index <= row_size && body.column_end_index <= column_size, 1770026, '越界')
       ;(block!.merges ??= []).push([body.row_start_index, body.row_end_index, body.column_start_index, body.column_end_index])
+    } else if (action === 'update_grid_column_width_ratio') {
+      check(body.width_ratios.length === block!.children.length && body.width_ratios.reduce((a: number, b: number) => a + b, 0) === 100, 1770001, '列宽比例不正确')
+      block!.children.forEach((k, i) => (doc.blocks.get(k)!.grid_column.width_ratio = body.width_ratios[i]))
+    } else if (['insert_table_row', 'insert_table_column', 'delete_table_rows', 'delete_table_columns', 'update_table_property'].includes(action)) {
+      check(block!.block_type === 31, 1770025, '不是表格')
+      changeTable(doc, block!, action, body)
     } else check(false, 1770001, `未知操作 ${action}`)
     doc.revision++
   }
@@ -371,6 +457,12 @@ export function mockFeishu(options: MockOptions = {}) {
     return ok({})
   })
 
+  app.get('/open-apis/drive/v1/files/:doc/comments', (c) => {
+    if (!scopes.includes('docs:document.comment:read')) return fail(400, 99991679, 'no permission')
+    const whole = c.req.query('is_whole') === 'true'
+    const items = remarks.filter((r) => r.doc === c.req.param('doc') && Boolean(r.is_whole) === whole && !r.is_solved).map(({ doc: _, replies, ...r }) => ({ ...r, reply_list: { replies: replies.map((text) => ({ user_id: ME, create_time: 1_700_000_000, content: { elements: [{ type: 'text_run', text_run: { text } }] } })) } }))
+    return ok({ items, has_more: false })
+  })
   app.post('/open-apis/drive/v1/metas/batch_query', async (c) => {
     const { request_docs } = await c.req.json<{ request_docs: { doc_token: string }[] }>()
     return ok({ metas: request_docs.map((d) => ({ doc_token: d.doc_token, url: `https://example.feishu.cn/docx/${d.doc_token}` })) })
@@ -432,6 +524,7 @@ export function mockFeishu(options: MockOptions = {}) {
     sheet.values = v.values
     return ok({ updatedRange: v.range })
   })
+  app.get(`${sheetPath}/values/:range`, (c) => ok({ valueRange: { values: sheets.get(c.req.param('id'))!.values } }))
   app.post(`${sheetPath}/merge_cells`, async (c) => {
     sheets.get(c.req.param('id'))!.merges.push((await c.req.json<any>()).range)
     return ok({})
@@ -483,7 +576,7 @@ export function mockFeishu(options: MockOptions = {}) {
   })
 
   return {
-    app, registrations, calls, throttleOnce, broken, docs, media, boards, sheets, bases,
+    app, registrations, remarks, calls, throttleOnce, broken, docs, media, boards, sheets, bases,
     /** 按阅读顺序列出文档里的块 */
     outline(id: string): MockBlock[] {
       const doc = docs.get(id)!
@@ -492,6 +585,46 @@ export function mockFeishu(options: MockOptions = {}) {
         return [b, ...b.children.flatMap(walk)]
       }
       return walk(id).slice(1)
+    },
+    /** 模拟有人在飞书里评论某段文字 */
+    comment(doc: string, block: string, words: string, text = '意见'): string {
+      const target = docs.get(doc)!.blocks.get(block)!
+      const body = target[KEYS[target.block_type]!]
+      const from = body.elements.map((e: any) => e.text_run?.content ?? '□').join('').indexOf(words)
+      const to = from + words.length
+      const id = newId('comment')
+      remarks.push({ doc, comment_id: id, quote: words, replies: [text] })
+      let at = 0
+      body.elements = body.elements.flatMap((e: any) => {
+        const text: string = e.text_run?.content ?? '□'
+        const start = at
+        at += text.length
+        if (at <= from || start >= to || !e.text_run) return [e]
+        const style = e.text_run.text_element_style
+        const cuts = [start, Math.max(start, from), Math.min(at, to), at]
+        return cuts.slice(0, -1).flatMap((cut, i) => (cuts[i + 1]! > cut
+          ? [{ text_run: { content: text.slice(cut - start, cuts[i + 1]! - start), text_element_style: { ...style, ...(i === 1 ? { comment_ids: [...(style?.comment_ids ?? []), id] } : {}) } } }]
+          : []))
+      })
+      docs.get(doc)!.revision++
+      return id
+    },
+    /** 对图片这类没有文字的块评论 */
+    commentOn(doc: string, block: string, text = '意见') {
+      const id = newId('comment')
+      remarks.push({ doc, comment_id: id, quote: '[图片]', replies: [text] })
+      ;(docs.get(doc)!.blocks.get(block)!.comment_ids ??= []).push(id)
+    },
+    /** 每条评论现在标在哪些文字上 */
+    comments(doc: string): Record<string, string> {
+      const out: Record<string, string> = {}
+      for (const b of docs.get(doc)!.blocks.values()) for (const e of b[KEYS[b.block_type]!]?.elements ?? []) for (const id of commentIds(e)) out[id] = (out[id] ?? '') + (e.text_run?.content ?? '□')
+      return out
+    },
+    /** 模拟有人在飞书里直接修改 */
+    edit(doc: string, change: (blocks: Map<string, MockBlock>) => void) {
+      change(docs.get(doc)!.blocks)
+      docs.get(doc)!.revision++
     },
     expireAccess: () => access.clear(),
     revoke: () => (access.clear(), refresh.clear()),

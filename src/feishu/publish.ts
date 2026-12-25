@@ -6,6 +6,7 @@ import type { BaseData, Block, CloudDoc, Diagram, Local, FieldValue, SheetData, 
 import { TEXT_KEYS, Type } from '../format/types.ts'
 import type { FeishuApi, FieldSpec, RemoteBlock } from './api.ts'
 import { AuthExpiredError } from './http.ts'
+import { firstSnapshot, type Snapshot } from './sync.ts'
 
 export interface Media {
   name: string
@@ -21,6 +22,8 @@ export interface PublishInput {
   doc: CloudDoc
   api: FeishuApi
   openId: string
+  /** 本地文件的内容摘要，内容变了摘要就会变 */
+  fileKey: (ref: string) => string
   /** 读取图片或附件的内容。图片会转成飞书文档支持的格式，附件保持原样 */
   media: (local: Local, kind: 'image' | 'file') => Promise<Media>
   /** 要更新的飞书文档；不传则新建 */
@@ -37,6 +40,8 @@ export interface PublishResult {
   revision: number
   /** 没能写进飞书文档的内容 */
   notes: string[]
+  /** 写完时两边的样子，下次更新时据此只改有变化的部分 */
+  snapshot: Snapshot | undefined
 }
 
 /** 单次创建嵌套块的资源上限（开放平台错误码 1770035 的说明） */
@@ -75,17 +80,22 @@ export async function publish(input: PublishInput): Promise<PublishResult> {
   await writer.cover()
   const url = await writer.url()
   await writer.linkHeadings(url)
-  return { docId, url, revision: (await api.document(docId)).revision, notes: writer.notes }
+  const snapshot = await firstSnapshot(input, writer)
+  return { docId, url, revision: (await api.document(docId)).revision, notes: writer.notes, snapshot }
 }
 
-class Writer {
+export class Writer {
   readonly notes: string[] = []
-  private readonly input: PublishInput
-  private readonly docId: string
-  private readonly blocks: Map<string, Block>
+  readonly input: PublishInput
+  readonly docId: string
+  readonly blocks: Map<string, Block>
   private readonly palette: Palette
   /** 解析时的临时 ID → 飞书文档里的实际 ID */
-  private readonly ids = new Map<string, string>()
+  readonly ids = new Map<string, string>()
+  /** 这次新写入的块 */
+  readonly fresh = new Set<string>()
+  /** 没能写入内容的块，下次更新时重试 */
+  readonly failed = new Set<string>()
 
   constructor(input: PublishInput, docId: string) {
     this.input = input
@@ -106,12 +116,16 @@ class Writer {
 
   // ───────────────────────── 写入块 ─────────────────────────
 
-  /** 按接口上限把子块分成若干批，依次追加到父块末尾 */
-  async insert(parent: string, children: string[]) {
+  /** 按接口上限把子块分成若干批，依次放到父块的 index 处，-1 表示末尾 */
+  async insert(parent: string, children: string[], index = -1) {
+    const send = async (roots: string[], childrenOf: (b: Block) => string[]) => {
+      await this.send(parent, roots, childrenOf, index)
+      if (index >= 0) index += roots.length
+    }
     let batch: string[] = []
     let used: Record<string, number> = {}
     const flush = async () => {
-      if (batch.length) await this.send(parent, batch, (b) => b.children)
+      if (batch.length) await send(batch, (b) => b.children)
       batch = []
       used = {}
     }
@@ -126,13 +140,13 @@ class Writer {
       // 自身就超过一批的列表、引用等：先建外层，再分批补子块。引用和高亮块不能是空的，带上第一个子块
       const block = this.blocks.get(id)!
       const keep = block.text ? 0 : 1
-      await this.send(parent, [id], (b) => (b.block_id === id ? b.children.slice(0, keep) : b.children))
+      await send([id], (b) => (b.block_id === id ? b.children.slice(0, keep) : b.children))
       await this.insert(this.ids.get(id)!, block.children.slice(keep))
     }
     await flush()
   }
 
-  private async send(parent: string, roots: string[], childrenOf: (b: Block) => string[]) {
+  private async send(parent: string, roots: string[], childrenOf: (b: Block) => string[], index: number) {
     const descendants: object[] = []
     const visit = (id: string) => {
       const block = this.blocks.get(id)!
@@ -142,13 +156,16 @@ class Writer {
       children.forEach(visit)
     }
     roots.forEach(visit)
-    const ids = await this.input.api.createDescendants(this.docId, parent, roots.map((id) => this.slot(id)), descendants)
-    for (const [temporary, real] of ids) this.ids.set(temporary, real)
+    const ids = await this.input.api.createDescendants(this.docId, parent, roots.map((id) => this.slot(id)), descendants, index)
+    for (const [temporary, real] of ids) {
+      this.ids.set(temporary, real)
+      if (this.blocks.has(temporary)) this.fresh.add(temporary)
+    }
     this.input.onProgress('写入正文', 5 + Math.min(45, Math.round((this.ids.size / this.blocks.size) * 45)))
   }
 
   /** 附件不能直接放进文档，外面必须有一层视图块。返回放进父块的那个 ID */
-  private slot = (id: string) => (this.blocks.get(id)!.file ? `${id}-view` : id)
+  slot = (id: string) => (this.blocks.get(id)!.file ? `${id}-view` : id)
 
   private cost(id: string): Record<string, number> {
     const out: Record<string, number> = {}
@@ -191,7 +208,7 @@ class Writer {
   }
 
   /** headingUrl 为空时，文内链接先写成普通文字，等标题有了实际地址再补 */
-  private elements(body: TextBody, headingUrl?: (anchor: string) => string | undefined): TextElement[] {
+  elements(body: TextBody, headingUrl?: (anchor: string) => string | undefined): TextElement[] {
     if (!body.elements.length) return [{ text_run: { content: '' } }]
     const styled = (style: TextStyle | undefined) => {
       if (!style?.link) return style ? { text_element_style: style } : {}
@@ -221,9 +238,9 @@ class Writer {
 
   /** 图片、附件、画板和表格数据只能在块建好之后写入 */
   async fill() {
-    const jobs = [...this.ids].flatMap(([temporary, real]) => {
-      const block = this.blocks.get(temporary)
-      return block && FILLED.has(block.block_type) ? [{ block, real }] : []
+    const jobs = [...this.fresh].flatMap((id) => {
+      const block = this.blocks.get(id)!
+      return FILLED.has(block.block_type) ? [{ block, real: this.ids.get(id)! }] : []
     })
     if (jobs.length) {
       const remote = new Map((await this.input.api.blocks(this.docId)).map((b) => [b.block_id, b]))
@@ -234,6 +251,7 @@ class Writer {
           await this.fillOne(block, remote.get(real) ?? { block_id: real, block_type: block.block_type }, remote)
         } catch (err) {
           rethrowAuth(err)
+          this.failed.add(block.block_id)
           this.notes.push(`第 ${block.local.line} 行的${name}没有写入：${(err as Error).message}`)
         }
       }
@@ -260,7 +278,7 @@ class Writer {
           await this.draw(target.board!.token!, diagram)
         } catch (err) {
           rethrowAuth(err)
-          await this.replaceBoard(target, diagram, remote)
+          this.ids.set(block.block_id, (await this.replaceBoard(target, diagram, remote)) ?? target.block_id)
           const instead = diagram.syntax === 'svg' ? '已改为图片' : '已用代码块保留源码'
           this.notes.push(`第 ${block.local.line} 行的图没有画成，${instead}：${(err as Error).message}`)
         }
@@ -274,7 +292,7 @@ class Writer {
   }
 
   /** 飞书把图片的原始尺寸和缩放比例分开记录，直接写显示尺寸会丢掉原始尺寸 */
-  private async setImage(id: string, local: Local, image: NonNullable<Block['image']>) {
+  async setImage(id: string, local: Local, image: NonNullable<Block['image']>) {
     const media = await this.input.media(local.svg ? { ...local, svg: paintSvg(local.svg, this.palette) } : local, 'image')
     const token = await this.input.api.uploadMedia('docx_image', this.docId, id, media.name, media.data)
     const { width, height } = media
@@ -297,18 +315,20 @@ class Writer {
   }
 
   /** 飞书画不出来的图：SVG 换成图片，其他换成写着源码的代码块 */
-  private async replaceBoard(target: RemoteBlock, { syntax, code }: Diagram, remote: Map<string, RemoteBlock>) {
+  private async replaceBoard(target: RemoteBlock, { syntax, code }: Diagram, remote: Map<string, RemoteBlock>): Promise<string | undefined> {
     // 之前的替换不改变同级块的数量，读到的位置一直有效
     const index = (remote.get(target.parent_id ?? '')?.children ?? []).indexOf(target.block_id)
-    if (index < 0) return
+    if (index < 0) return undefined
     const { api } = this.input
+    let id: string
     if (syntax === 'svg') {
-      const id = await api.createBlock(this.docId, target.parent_id!, index, { block_type: Type.Image, image: {} })
+      id = await api.createBlock(this.docId, target.parent_id!, index, { block_type: Type.Image, image: {} })
       await this.setImage(id, { line: 0, svg: code }, { align: 2 })
     } else {
-      await api.createBlock(this.docId, target.parent_id!, index, { block_type: Type.Code, code: { style: { language: 1 }, elements: [{ text_run: { content: code } }] } })
+      id = await api.createBlock(this.docId, target.parent_id!, index, { block_type: Type.Code, code: { style: { language: 1 }, elements: [{ text_run: { content: code } }] } })
     }
     await api.deleteChildren(this.docId, target.parent_id!, index + 1, index + 2)
+    return id
   }
 
   async cover() {
@@ -326,9 +346,9 @@ class Writer {
 
   /** 每个请求里同一个表格只能出现一次，所以每轮给每个表格合并一处 */
   private async mergeCells() {
-    const tables = [...this.ids].flatMap(([temporary, real]) => {
-      const merges = this.blocks.get(temporary)?.local.merges ?? []
-      return merges.length ? [{ real, merges }] : []
+    const tables = [...this.fresh].flatMap((id) => {
+      const merges = this.blocks.get(id)!.local.merges ?? []
+      return merges.length ? [{ real: this.ids.get(id)!, merges }] : []
     })
     for (let i = 0; tables.some((t) => t.merges[i]); i++) {
       const requests = tables.filter((t) => t.merges[i]).map(({ real, merges }) => {
@@ -342,17 +362,23 @@ class Writer {
     }
   }
 
+  /** 标题写的 id → 飞书文档里对应的块 */
+  headingId(anchor: string): string | undefined {
+    this.anchors ??= new Map([...this.blocks.values()].flatMap((b) => (b.local.anchor ? [[b.local.anchor, b.block_id] as const] : [])))
+    return this.ids.get(this.anchors.get(anchor) ?? '')
+  }
+  private anchors: Map<string, string> | undefined
+
+  headingUrl = (url: string) => (anchor: string) => {
+    const real = this.headingId(anchor)
+    return real && `${url}#${real}`
+  }
+
   /** 文内链接指向标题的实际地址，要等文档写完才知道 */
   async linkHeadings(url: string) {
-    const anchors = new Map([...this.blocks.values()].flatMap((b) => (b.local.anchor ? [[b.local.anchor, b.block_id] as const] : [])))
-    const headingUrl = (anchor: string) => {
-      const real = this.ids.get(anchors.get(anchor) ?? '')
-      return real && `${url}#${real}`
-    }
-    const requests = [...this.ids].flatMap(([temporary, real]) => {
-      const body = this.blocks.get(temporary)?.text
-      const internal = body?.elements.some((e) => e.text_run?.text_element_style?.link?.url.startsWith('#'))
-      return body && internal ? [{ block_id: real, update_text_elements: { elements: this.elements(body, headingUrl) } }] : []
+    const requests = [...this.fresh].flatMap((id) => {
+      const body = this.blocks.get(id)!.text
+      return body && anchorsOf(body).length ? [{ block_id: this.ids.get(id)!, update_text_elements: { elements: this.elements(body, this.headingUrl(url)) } }] : []
     })
     try {
       await this.input.api.updateBlocks(this.docId, requests)
@@ -363,11 +389,15 @@ class Writer {
   }
 }
 
+/** 文内链接指向的标题 */
+export const anchorsOf = (body: TextBody): string[] =>
+  body.elements.flatMap((e) => (e.text_run?.text_element_style?.link?.url.startsWith('#') ? [e.text_run.text_element_style.link.url.slice(1)] : []))
+
 const FILLED = new Map<number, string>([
   [Type.Image, '图片'], [Type.File, '附件'], [Type.Board, '画板'], [Type.Sheet, '电子表格'], [Type.Bitable, '多维表格'],
 ])
 
-function rethrowAuth(err: unknown): undefined {
+export function rethrowAuth(err: unknown): undefined {
   if (err instanceof AuthExpiredError) throw err
   return undefined
 }
@@ -380,7 +410,7 @@ const add = (a: Record<string, number>, b: Record<string, number>) => {
 const exceeds = (cost: Record<string, number>) => Object.entries(cost).some(([k, v]) => v > LIMITS[k]!)
 
 /** 内嵌资源的 token 形如「文档 token_子表 ID」 */
-function splitToken(token: string): [string, string] {
+export function splitToken(token: string): [string, string] {
   const at = token.lastIndexOf('_')
   return [token.slice(0, at), token.slice(at + 1)]
 }

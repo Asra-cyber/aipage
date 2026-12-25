@@ -11,17 +11,20 @@ export const EXIT = { ok: 0, error: 1, usage: 2, auth: 3, invalid: 4, notFound: 
 
 const EXIT_OF: Record<string, number> = {
   INVALID_ARGUMENT: EXIT.usage, FILE_TOO_LARGE: EXIT.usage, AUTH_REQUIRED: EXIT.auth, FEISHU_LOGIN_REQUIRED: EXIT.auth, NOT_CONFIGURED: EXIT.auth,
-  FORBIDDEN: EXIT.auth, NEEDS_PERSON: EXIT.auth, MISSING_PERMISSION: EXIT.auth, HAS_PROBLEMS: EXIT.invalid, MISSING_FILES: EXIT.invalid, FREE_MODE: EXIT.invalid, NOT_FOUND: EXIT.notFound,
+  FORBIDDEN: EXIT.auth, NEEDS_PERSON: EXIT.auth, MISSING_PERMISSION: EXIT.auth, HAS_PROBLEMS: EXIT.invalid, MISSING_FILES: EXIT.invalid, FREE_MODE: EXIT.invalid, NOT_OPEN: EXIT.invalid, NOT_FOUND: EXIT.notFound,
   CLOUD_CHANGED: EXIT.publish, PUBLISH_FAILED: EXIT.publish, SERVICE_UNAVAILABLE: EXIT.unavailable, TIMEOUT: EXIT.timeout,
 }
 
 export class CliError extends Error {
   readonly code: string
   readonly hint: string | undefined
-  constructor(code: string, message: string, hint?: string) {
+  /** 服务随错误返回的数据，例如冲突的位置 */
+  readonly detail: Record<string, unknown>
+  constructor(code: string, message: string, hint?: string, detail: Record<string, unknown> = {}) {
     super(message)
     this.code = code
     this.hint = hint
+    this.detail = detail
   }
   get exitCode() {
     return EXIT_OF[this.code] ?? EXIT.error
@@ -85,9 +88,10 @@ export class Client {
   async request(method: string, path: string, body?: unknown): Promise<Response> {
     const res = await this.raw(method, path, body)
     if (res.ok) return res
-    const { error } = (await res.json().catch(() => ({}))) as { error?: { code: string; message: string; hint?: string } }
+    const { error } = (await res.json().catch(() => ({}))) as { error?: { code: string; message: string; hint?: string; [key: string]: unknown } }
     if (error?.code === 'AUTH_REQUIRED') throw new CliError('AUTH_REQUIRED', error.message, '运行 aipage login')
-    throw new CliError(error?.code ?? 'INTERNAL', error?.message ?? `服务返回 HTTP ${res.status}`, error?.hint)
+    const { code, message, hint, ...detail } = error ?? { code: 'INTERNAL', message: `服务返回 HTTP ${res.status}` }
+    throw new CliError(code, message, hint, detail)
   }
 
   async json<T>(method: string, path: string, body?: unknown): Promise<T> {

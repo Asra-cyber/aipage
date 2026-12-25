@@ -102,7 +102,7 @@ class Writer {
       case Type.Table:
         return this.table(b)
       case Type.Image: {
-        const caption = b.image!.caption?.content ?? ''
+        const caption = b.image!.caption?.content ?? b.local.alt ?? ''
         return b.local.svg ? this.drawing(b.local.svg, caption) : this.picture(b.local.src!, caption)
       }
       case Type.File: {

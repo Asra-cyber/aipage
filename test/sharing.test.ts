@@ -30,13 +30,24 @@ const people = async (t: T) => {
 const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>')
 
 /** 每个入口需要的权限。新加的接口没有写进来时，下面的测试会失败 */
-type Need = 'reader' | 'editor' | 'owner'
-const ENTRANCES: [need: Need, route: string, call: (b: Browser, id: string, file: string) => Promise<{ status: number }>][] = [
-  ['reader', 'GET /d/:id/', (b, id) => b.request(`/d/${id}/`)],
-  ['reader', 'GET /d/:id/details', (b, id) => b.request(`/d/${id}/details`)],
-  ['reader', 'GET /d/:id/raw', (b, id) => b.request(`/d/${id}/raw`)],
-  ['reader', 'GET /d/:id/assets/:file{[\\w-]+\\.\\w+}', (b, id, file) => b.request(`/d/${id}/assets/${file}`)],
-  ['reader', 'GET /api/v1/documents/:id/export', (b, id) => b.api('GET', `/documents/${id}/export?format=md`)],
+type Need = 'guest' | 'reader' | 'editor' | 'owner'
+const ENTRANCES: [need: Need, route: string, call: (b: Browser, id: string, file: string, comment: string) => Promise<{ status: number; error?: { code: string } }>][] = [
+  ['guest', 'GET /d/:id/', (b, id) => b.request(`/d/${id}/`)],
+  ['guest', 'GET /d/:id/details', (b, id) => b.request(`/d/${id}/details`)],
+  ['guest', 'GET /d/:id/raw', (b, id) => b.request(`/d/${id}/raw`)],
+  ['guest', 'GET /d/:id/assets/:file{[\\w-]+\\.\\w+}', (b, id, file) => b.request(`/d/${id}/assets/${file}`)],
+  ['guest', 'GET /api/v1/documents/:id/export', (b, id) => b.api('GET', `/documents/${id}/export?format=md`)],
+  // 评论要登录。下面用到的那条评论是作者写的，别人只能回复
+  ['reader', 'GET /api/v1/documents/:id/comments', (b, id) => b.api('GET', `/documents/${id}/comments`)],
+  ['reader', 'POST /api/v1/documents/:id/comments', (b, id) => b.api('POST', `/documents/${id}/comments`, { text: '意见' })],
+  ['reader', 'POST /api/v1/comments/:id/replies', (b, _id, _file, comment) => b.api('POST', `/comments/${comment}/replies`, { text: '同意' })],
+  ['owner', 'PUT /api/v1/comments/:id', (b, _id, _file, comment) => b.api('PUT', `/comments/${comment}`, { text: '换个说法' })],
+  ['owner', 'PUT /api/v1/comments/:id', (b, _id, _file, comment) => b.api('PUT', `/comments/${comment}`, { closed: true })],
+  ['owner', 'DELETE /api/v1/comments/:id', (b, _id, _file, comment) => b.api('DELETE', `/comments/${comment}`)],
+  ['owner', 'GET /api/v1/documents/:id/comments', (b, id) => b.api('GET', `/documents/${id}/comments?agent=1`)],
+  ['owner', 'POST /api/v1/documents/:id/comments/submit', (b, id) => b.api('POST', `/documents/${id}/comments/submit`)],
+  ['owner', 'POST /api/v1/documents/:id/comments/finish', (b, id) => b.api('POST', `/documents/${id}/comments/finish`)],
+  ['owner', 'POST /api/v1/documents/:id/comments/pull', (b, id) => b.api('POST', `/documents/${id}/comments/pull`)],
   ['editor', 'GET /d/:id/raw', (b, id) => b.request(`/d/${id}/raw?edit=1`)],
   ['editor', 'GET /api/v1/documents/:id', (b, id) => b.api('GET', `/documents/${id}`)],
   ['editor', 'GET /api/v1/documents/:id/source', (b, id) => b.api('GET', `/documents/${id}/source`)],
@@ -61,14 +72,14 @@ const ENTRANCES: [need: Need, route: string, call: (b: Browser, id: string, file
   ['owner', 'POST /api/v1/documents/:id/publish', (b, id) => b.api('POST', `/documents/${id}/publish`, {})],
   ['owner', 'DELETE /api/v1/documents/:id', (b, id) => b.api('DELETE', `/documents/${id}`)],
 ]
-const RANK = ['none', 'reader', 'editor', 'owner']
+const RANK = ['none', 'guest', 'reader', 'editor', 'owner']
 
 describe('谁能打开文档', () => {
   it('每个入口、每种身份、每档范围都符合预期', () =>
     hosted(async (t) => {
       const { owner, li, guest } = await people(t)
       const cases: [share: string, edit: boolean, li: string, guest: string][] = [
-        ['private', false, 'none', 'none'], ['members', false, 'reader', 'none'], ['members', true, 'editor', 'none'], ['public', false, 'reader', 'reader'], ['public', true, 'editor', 'reader'],
+        ['private', false, 'none', 'none'], ['members', false, 'reader', 'none'], ['members', true, 'editor', 'none'], ['public', false, 'reader', 'guest'], ['public', true, 'editor', 'guest'],
       ]
       for (const [share, can_edit, liRole, guestRole] of cases) {
         for (const [who, browser, role] of [['作者', owner, 'owner'], ['李四', li, liRole], ['访客', guest, guestRole]] as const) {
@@ -76,7 +87,10 @@ describe('谁能打开文档', () => {
             const { json: doc } = await owner.api('POST', '/documents', { html: page('<p>内容</p><img src="./a.svg">') })
             const { json: file } = await owner.api('PUT', `/documents/${doc.id}/files?ref=.%2Fa.svg`, SVG)
             assert.equal((await owner.api('PUT', `/documents/${doc.id}/share`, { share, can_edit })).status, 200)
-            const { status } = await call(browser, doc.id, file.file)
+            const { json: comment } = await owner.api('POST', `/documents/${doc.id}/comments`, { text: '作者写的' })
+            const result = await call(browser, doc.id, file.file, comment.id)
+            // 通过了权限检查，只是还没有转成飞书文档
+            const status = result.error?.code === 'NOT_PUBLISHED' ? 200 : result.status
             const allowed = RANK.indexOf(role) >= RANK.indexOf(need)
             assert.equal(status, allowed ? 200 : status, `${share}${can_edit ? '+编辑' : ''} ${who} ${route}`)
             if (!allowed) assert.ok([302, 401, 403, 404].includes(status), `${share}${can_edit ? '+编辑' : ''} ${who} 不应该能 ${need} ${route}，却返回 ${status}`)
@@ -88,7 +102,7 @@ describe('谁能打开文档', () => {
   it('所有按 id 打开文档的接口都在上面检查过', () =>
     hosted(async (t) => {
       const covered = new Set([...ENTRANCES.map(([, route]) => route), 'GET /d/:id', 'PUT /api/v1/documents/:id/style'])
-      const all = t.app.routes.filter((r) => r.method !== 'ALL' && /^\/(d|api\/v1\/documents)\/:id/.test(r.path)).map((r) => `${r.method} ${r.path}`)
+      const all = t.app.routes.filter((r) => r.method !== 'ALL' && r.path.includes('/:id')).map((r) => `${r.method} ${r.path}`)
       assert.deepEqual([...new Set(all)].filter((route) => !covered.has(route)), [])
     }))
 
@@ -182,6 +196,108 @@ describe('谁能打开文档', () => {
       const save = (html: string, base: string) => li.api('PUT', `/documents/${free.id}/content`, { base, html, changes: { 0: ['改过'] } })
       assert.equal((await save(page('<h1>x</h1>'), free.updated_at)).status, 403)
       assert.equal((await save(page('<h1>x</h1>', '<title>x</title><meta name="mode" content="free">'), free.updated_at)).json.title, '改过')
+    }))
+})
+
+describe('分享出去的文档，大家一起评论', () => {
+  const start = async (t: T, share = 'members', can_edit = false) => {
+    const all = await people(t)
+    const { json: doc } = await all.owner.api('POST', '/documents', { html: page('<p>收入增长四成</p>\n<p>第二段</p>') })
+    await all.owner.api('PUT', `/documents/${doc.id}/share`, { share, can_edit })
+    const add = async (b: Browser, text: string, quote?: string): Promise<string> => (await b.api('POST', `/documents/${doc.id}/comments`, { text, ...(quote ? { pick: { quote, line: 1, endLine: 1, nth: 0, total: 1, block: false } } : {}) })).json.id
+    const list = async (b: Browser) => (await b.api('GET', `/documents/${doc.id}/comments`)).json.comments
+    return { ...all, id: doc.id as string, add, list }
+  }
+
+  it('互相看得到是谁写的；自己的能改能删，作者能处理所有的', () =>
+    hosted(async (t) => {
+      const { owner, li, add, list } = await start(t)
+      const [mine, his] = [await add(owner, '作者的意见'), await add(li, '李四的意见', '收入增长四成')]
+      const can = async (b: Browser) => Object.fromEntries((await list(b)).map((c: any) => [c.notes[0].name, Object.keys(c.can).filter((k) => c.can[k]).join()]))
+      assert.deepEqual(await can(li), { 示例用户: 'reply', 李四: 'edit,reply,manage' })
+      assert.deepEqual(await can(owner), { 示例用户: 'edit,reply,manage', 李四: 'reply,manage' })
+      assert.doesNotMatch(JSON.stringify(await list(owner)), /"by"|on_li/, '不带用户 ID')
+
+      // 作者也不能替别人改话
+      assert.equal((await owner.api('PUT', `/comments/${his}`, { text: '冒充' })).status, 403)
+      assert.equal((await li.api('PUT', `/comments/${his}`, { text: '李四改过的意见' })).status, 200)
+      await owner.api('POST', `/comments/${his}/replies`, { text: '收到' })
+      assert.deepEqual((await list(li)).find((c: any) => c.id === his).notes.map((n: any) => [n.name, n.text]), [['李四', '李四改过的意见'], ['示例用户', '收到']])
+      // 后面有人回复了，就不能再改前面那句
+      assert.equal((await li.api('PUT', `/comments/${his}`, { text: '再改' })).status, 403)
+      assert.equal((await li.api('DELETE', `/comments/${his}`)).status, 200)
+      assert.equal((await owner.api('DELETE', `/comments/${await add(li, '又一条')}`)).status, 200)
+      assert.deepEqual((await list(li)).map((c: any) => c.id), [mine])
+    }))
+
+  it('只有作者能把评论交给 AI；作者还没看到的先不交', () =>
+    hosted(async (t) => {
+      const { owner, li, id, add, list } = await start(t, 'members', true)
+      const first = await add(li, '数字不对', '收入增长四成')
+      const seen = (await list(owner))[0].notes[0].at
+      await new Promise((r) => setTimeout(r, 5))
+      const late = await add(li, '作者没看到的一条')
+      const own = await add(owner, '自己写的')
+      // 能编辑的人也不能交，也不能冒充 AI 回复
+      assert.equal((await li.api('POST', `/documents/${id}/comments/submit`)).status, 403)
+      assert.equal((await owner.api('POST', `/documents/${id}/comments/submit`, { seen })).json.submitted, 2)
+      const { json: device } = await li.api('POST', '/auth/device')
+      await li.request('/auth/device', { method: 'POST', body: new URLSearchParams({ code: device.user_code }) })
+      const { token } = (await li.api('POST', '/auth/device/token', { device_code: device.device_code })).json
+      const asAi = await t.browser().api('POST', `/comments/${first}/replies`, { text: '假装改好了' }, { headers: { authorization: `Bearer ${token}` } })
+      assert.deepEqual([asAi.status, asAi.error.code], [403, 'FORBIDDEN'])
+
+      const { json: tasks } = await owner.api('GET', `/documents/${id}/comments?agent=1`)
+      assert.deepEqual(tasks.comments.map((c: any) => [c.id, c.notes[0].name]).toSorted(), [[first, '李四'], [own, undefined]].toSorted())
+      assert.equal(tasks.drafts, 1)
+      // 交给 AI 之后别人再补充，会把它撤回来，所以要等 AI 改完
+      assert.equal((await li.api('POST', `/comments/${own}/replies`, { text: '补充' })).status, 403)
+      assert.equal((await list(li)).find((c: any) => c.id === late).state, 'draft')
+    }))
+
+  it('改动对比和从飞书取回的评论只给作者看', () =>
+    hosted(async (t) => {
+      const { owner, li, id, add, list } = await start(t)
+      const c = await add(owner, '写短一点', '收入增长四成')
+      await owner.api('POST', `/documents/${id}/comments/submit`)
+      await owner.api('PUT', `/documents/${id}`, { html: page('<p>增长四成</p>\n<p>第二段</p>') })
+      t.store.saveComment({ ...t.store.comment(c)!, id: 'fromfeishu', origin: { id: 'x', replies: 1 }, notes: [{ author: 'user', from: 'feishu', text: '飞书里说的', at: 1 }] })
+      assert.deepEqual((await list(owner)).map((x: any) => Boolean(x.change)), [true, true])
+      assert.deepEqual((await list(li)).map((x: any) => [x.id, x.change]), [[c, undefined]])
+      assert.equal((await li.api('POST', '/comments/fromfeishu/replies', { text: '?' })).status, 404)
+    }))
+
+  it('没有登录或者不能确认身份的人，看得到公开的文档，看不到评论', () =>
+    hosted(async (t) => {
+      const { owner, li, guest, id, add } = await start(t, 'public')
+      const c = await add(owner, '机密的意见')
+      const parts = async (b: Browser) => {
+        const text = await (await b.request(`/d/${id}/`)).text()
+        return ['id="review-toggle"', 'review.js', 'marker.js', 'data-source-line'].filter((x) => text.includes(x)).length
+      }
+      assert.deepEqual([await parts(li), await parts(guest)], [4, 0])
+      assert.equal((await guest.api('GET', `/documents/${id}/comments`)).status, 401)
+      t.mock.dismiss(USERS.li)
+      assert.equal(await parts(li), 0)
+      for (const [method, path, body] of [['GET', `/documents/${id}/comments`], ['POST', `/documents/${id}/comments`, { text: 'x' }], ['POST', `/comments/${c}/replies`, { text: 'x' }]] as const) assert.equal((await li.api(method, path, body)).status, 401, `${method} ${path}`)
+    }, { expiresIn: 1 }))
+
+  it('收回分享后，写过评论的人也不能再动它', () =>
+    hosted(async (t) => {
+      const { owner, li, id, add } = await start(t)
+      const c = await add(li, '李四的意见')
+      await owner.api('PUT', `/documents/${id}/share`, { share: 'private' })
+      for (const [method, body] of [['PUT', { text: 'x' }], ['DELETE', undefined]] as const) assert.equal((await li.api(method, `/comments/${c}`, body)).status, 404)
+      assert.equal((await li.api('POST', `/comments/${c}/replies`, { text: 'x' })).status, 404)
+    }))
+
+  it('告诉网页最新的内容是不是自己改的，别人改的不自动刷新', () =>
+    hosted(async (t) => {
+      const { owner, li, id } = await start(t, 'members', true)
+      const mine = async (b: Browser) => (await b.api('GET', `/documents/${id}/comments`)).json.by_me
+      assert.deepEqual([await mine(owner), await mine(li)], [true, false])
+      await li.api('PUT', `/documents/${id}`, { html: page('<p>李四改的</p>') })
+      assert.deepEqual([await mine(owner), await mine(li)], [false, true])
     }))
 })
 
@@ -308,9 +424,39 @@ describe('修改历史', () => {
       assert.ok((await (await owner.request(`/d/${doc.id}/raw?revision=${old.id}`)).text()).includes(first.file))
       assert.equal((await owner.api('POST', `/documents/${doc.id}/restore`, { revision: old.id })).status, 200)
       const shown = await (await owner.request(`/d/${doc.id}/`)).text()
-      assert.ok(shown.includes('<p>原来</p>') && shown.includes(first.file))
+      assert.ok(/<p[^>]*>原来<\/p>/.test(shown) && shown.includes(first.file))
       assert.match((await history(owner, doc.id))[0]!.text, /恢复旧版本/)
       assert.equal((await owner.api('POST', `/documents/${doc.id}/restore`, { revision: 999 })).status, 404)
+    }))
+
+  it('源码没变、只换了数据文件也算一版，旧版本显示当时的数据，可以恢复', () =>
+    hosted(async (t) => {
+      const { owner, li } = await people(t)
+      const csv = (text: string) => new TextEncoder().encode(text)
+      const { json: doc } = await owner.api('POST', '/documents', { html: page('<table data="./a.csv"></table><table data="./b.csv"></table>') })
+      await owner.api('PUT', `/documents/${doc.id}/share`, { share: 'members', can_edit: true })
+      const { json: device } = await li.api('POST', '/auth/device')
+      await li.request('/auth/device', { method: 'POST', body: new URLSearchParams({ code: device.user_code }) })
+      const { token } = (await li.api('POST', '/auth/device/token', { device_code: device.device_code })).json
+      const push = (ref: string, text: string) => t.browser().api('PUT', `/documents/${doc.id}/files?ref=${encodeURIComponent(ref)}`, csv(text), { headers: { authorization: `Bearer ${token}` } })
+      for (const [ref, text] of [['./a.csv', '名称,数量\n旧的甲,1'], ['./b.csv', '名称,数量\n旧的乙,2']] as const) await push(ref, text)
+      later(t, 10)
+      const before = t.store.docById(doc.id)!
+      // 一次提交换了两个文件
+      for (const [ref, text] of [['./a.csv', '名称,数量\n新的甲,1'], ['./b.csv', '名称,数量\n新的乙,2']] as const) await push(ref, text)
+      const now = t.store.docById(doc.id)!
+      assert.ok(now.updated_at > before.updated_at)
+      assert.equal(now.updated_by, t.store.contributors(doc.id)[0]!.user, '记在换文件的人名下')
+      const [latest, old, ...rest] = await history(owner, doc.id)
+      assert.equal(rest.length, 0)
+      assert.match(latest!.text, /李四 通过命令行提交/)
+      const shown = async (path: string) => [...(await (await owner.request(path)).text()).matchAll(/[新旧]的[甲乙]/g)].map(([x]) => x)
+      assert.deepEqual([await shown(`/d/${doc.id}/raw?revision=${old!.id}`), await shown(`/d/${doc.id}/`)], [['旧的甲', '旧的乙'], ['新的甲', '新的乙']])
+      assert.equal((await owner.api('POST', `/documents/${doc.id}/restore`, { revision: old!.id })).status, 200)
+      assert.deepEqual(await shown(`/d/${doc.id}/`), ['旧的甲', '旧的乙'])
+      const [restored, replaced] = await history(owner, doc.id)
+      assert.match(restored!.text, /恢复旧版本/)
+      assert.deepEqual(await shown(`/d/${doc.id}/raw?revision=${replaced!.id}`), ['新的甲', '新的乙'])
     }))
 
   it('最多留 100 版，不再用到的文件跟着清理', () =>

@@ -118,7 +118,7 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     const isApi = c.req.path.startsWith('/api/')
     if (err instanceof RangeError && err.message.includes('call stack')) err = new ApiError(400, 'INVALID_ARGUMENT', '内容嵌套得太深，无法处理')
     if (err instanceof ApiError) {
-      return isApi ? c.json({ error: { code: err.code, message: err.message, hint: err.hint } }, err.status) : c.text(err.message, err.status)
+      return isApi ? c.json({ error: { code: err.code, message: err.message, hint: err.hint, ...err.detail } }, err.status) : c.text(err.message, err.status)
     }
     if (err instanceof AuthExpiredError) {
       if (isApi) return c.json({ error: { code: 'AUTH_REQUIRED', message: err.message } }, 401)
@@ -312,12 +312,12 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     if (!found) return c.html(missingPage({ theme: themeOf(c) }), 404)
     const { doc, role } = found
     library.recordVisit(doc, viewer)
-    const article = doc.mode === 'feishu' ? await library.article(doc) : undefined
+    const article = doc.mode === 'feishu' ? await library.article(doc, { lines: !found.guest }) : undefined
     return c.html(
       detailPage({
-        viewer, doc, role, docs: viewer.guest ? [] : store.docs(viewer.owner), people: library.people(doc, viewer), share: library.shareOf(doc), shareLimit: config.shareLimit, local: auth.local, url: `${config.baseUrl}/d/${doc.id}/`,
+        viewer, doc, role, comments: !found.guest, docs: viewer.guest ? [] : store.docs(viewer.owner), people: library.people(doc, viewer), share: library.shareOf(doc), shareLimit: config.shareLimit, local: auth.local, url: `${config.baseUrl}/d/${doc.id}/`,
         theme: themeOf(c), railClosed: getCookie(c, 'rail') === 'closed', tocClosed: getCookie(c, 'toc') === 'closed', timeZone: config.timeZone,
-        ...(article ? { article: { ...article, toc: article.inspection.toc, problems: article.inspection.problems } } : {}),
+        article,
       }),
     )
   })
@@ -340,13 +340,21 @@ export function createApp(config: Config, store: Store): Hono<Env> {
 
   /** 单独的网页，用于全屏查看、缩略图、旧版本的预览，以及自由排版的显示和编辑 */
   app.get('/d/:id/raw', async (c) => {
-    const { edit, thumb, revision } = c.req.query()
+    const { edit, thumb, revision, review } = c.req.query()
     const found = await openDoc(c, revision !== undefined ? 'owner' : edit !== undefined ? 'editor' : 'reader')
     const shown = found && (revision === undefined ? { doc: found.doc } : library.revision(found.doc, Number(revision)))
     if (!shown) return c.notFound()
     const { doc, files } = { files: undefined, ...shown }
     const small = thumb !== undefined
-    if (doc.mode === 'free') return freeHtml(c, await library.freePage(doc, { files, edit: edit !== undefined, extraHead: small ? THUMB_CSS : (edit !== undefined ? FREE_EDIT : '') + FREE_PREVIEW, mermaid: small ? '' : `<script src="/static/mermaid.min.js"></script><script>${MERMAID_START}</script>` }))
+    if (doc.mode === 'free') {
+      const editing = edit !== undefined
+      const marking = review !== undefined && !editing && !small && revision === undefined && !found.guest
+      return freeHtml(c, await library.freePage(doc, {
+        files, edit: editing, lines: marking,
+        extraHead: small ? THUMB_CSS : (editing ? FREE_EDIT : '') + FREE_PREVIEW + (marking ? '<script src="/static/marker.js" data-frame></script>' : ''),
+        mermaid: small ? '' : `<script src="/static/mermaid.min.js"></script><script>${MERMAID_START}</script>`,
+      }))
+    }
     const article = await library.article(doc, { files })
     return c.html(standalonePage(article.inspection.title, article, article.inspection.toc, linkedHead(article.features, article.inspection.style, small), themeOf(c)))
   })

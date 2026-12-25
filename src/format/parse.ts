@@ -1,11 +1,15 @@
-import { serializeOuter } from 'parse5'
+import { parseFragment, serializeOuter } from 'parse5'
 import { parseFeishuLink } from '../feishu/link.ts'
+import { esc } from '../lib/html.ts'
+import { CHART_TYPES, type ChartType, drawChart } from './chart.ts'
+import { type DataTable, MAX_DATA_BYTES, readData } from './data.ts'
 import { iframeType } from './embeds.ts'
 import { background, BACKGROUND_NAMES, BLOCK_BACKGROUNDS, emojiId, languageId, TEXT_COLOR_NAMES, textColor } from './names.ts'
 import { attr, childElements, descendants, type Element, innerSource, isBlank, isElement, isLocalRef, isText, fileNameOf, kids, lineOf, type Node, safeDecode, type Source, textContent } from './source.ts'
 import { PALETTES, paletteOf } from './palettes.ts'
+import { isPending, readSourceNote, unsourced } from './sources.ts'
 import { readBase, readGrid, readSheet } from './tables.ts'
-import { parseTime, plainText, walk } from './text.ts'
+import { isHeading, parseTime, plainText, walk } from './text.ts'
 import type { Block, BodyStyle, CloudDoc, Local, Problem, TextElement, TextStyle } from './types.ts'
 import { Type } from './types.ts'
 
@@ -21,6 +25,8 @@ export const INLINE = new Set([
 ])
 /** 只起分组作用的标签：保留里面的内容，自身的样式不生效 */
 const CONTAINERS = new Set(['div', 'section', 'article', 'main', 'header', 'footer', 'aside', 'nav', 'center', 'address', 'hgroup', 'figure', 'fieldset', 'form'])
+/** 来源写在下面一行的内容 */
+const NOTED = new Set(['chart', 'table', 'img', 'figure', 'svg', 'whiteboard', 'iframe', 'video'])
 const MEDIA = new Set(['file', 'video', 'audio', 'source', 'embed', 'object'])
 
 const ALIGN: Record<string, number> = { left: 1, start: 1, center: 2, right: 3, end: 3 }
@@ -61,21 +67,36 @@ const hasBlocks = (el: Element): boolean => childElements(el).some((c) => !INLIN
 const isInline = (node: Node): boolean =>
   !isElement(node) || (INLINE.has(node.tagName) && (node.tagName === 'latex' || !hasBlocks(node)))
 
+export interface ParseOptions {
+  /** 读取引用的数据文件，还没有上传时返回 undefined */
+  data?: (ref: string) => string | undefined
+  /** 列出没有标来源的数字。文档里用过 source 时总会列出 */
+  sources?: boolean
+  /** 给编辑器用：自动生成的编号和来源列表不放进内容，否则保存时会写进源码 */
+  editing?: boolean
+}
+
 /** 把符合飞书文档格式的 HTML 解析成飞书文档的块结构，同时列出不符合的地方 */
-export function parseCloudDoc(source: Source, timeZone: string): CloudDoc {
-  const parser = new Parser(source, timeZone)
+export function parseCloudDoc(source: Source, timeZone: string, options: ParseOptions = {}): CloudDoc {
+  const parser = new Parser(source, timeZone, options)
   let roots = parser.flow(source.body.childNodes)
   const first = parser.blocks.get(roots[0] ?? '')
-  let title = source.title
+  let { title, titleLine } = source
   if (first?.block_type === Type.Heading1 && !first.children.length) {
     const text = plainText(first.text).trim()
     if (!title || title === text) {
       if (title) parser.report('warning', first.local.line, '标题已经取自 <title>，去掉了正文开头重复的 <h1>')
+      if (!title) titleLine = first.local.line
       title = text
       roots = roots.slice(1)
       parser.blocks.delete(first.block_id)
     }
   }
+  if (!options.editing) {
+    parser.numberHeadings(roots)
+    roots.push(...parser.sourceList())
+  }
+  if (options.sources || parser.usesSources) parser.checkSources()
   if (!title) parser.report('error', 1, '缺少标题', '在 <head> 里写 <title>文档标题</title>')
   if (source.cover && !isImageRef(source.cover)) parser.report('error', 1, `不支持的封面地址：${source.cover.slice(0, 60)}`)
   if (source.palette && paletteOf(source.palette).name !== source.palette) {
@@ -84,7 +105,7 @@ export function parseCloudDoc(source: Source, timeZone: string): CloudDoc {
   parser.checkNesting(roots)
   parser.checkLinks()
   parser.problems.sort((a, b) => Number(b.level === 'error') - Number(a.level === 'error') || a.lines[0]! - b.lines[0]!)
-  return { title: (title || UNTITLED).slice(0, 800), cover: source.cover, palette: paletteOf(source.palette).name, roots, blocks: parser.blocks, problems: parser.problems }
+  return { title: (title || UNTITLED).slice(0, 800), titleLine, cover: source.cover, palette: paletteOf(source.palette).name, roots, blocks: parser.blocks, problems: parser.problems }
 }
 
 /** 正文里的一段：顶层的一个元素，或者连续的几个行内内容 */
@@ -97,7 +118,7 @@ export interface Section {
 
 /** 把正文按顶层元素分段。在网页上编辑后保存时，没有改过的段落按原来的源码写回去 */
 export function parseSections(source: Source, timeZone: string): { blocks: Map<string, Block>; sections: Section[] } {
-  const parser = new Parser(source, timeZone)
+  const parser = new Parser(source, timeZone, { editing: true })
   const sections: Section[] = []
   const add = (nodes: Node[]) => {
     const [first, last] = [nodes[0]?.sourceCodeLocation, nodes.at(-1)?.sourceCodeLocation]
@@ -131,10 +152,17 @@ class Parser {
   private readonly timeZone: string
   private count = 0
   private readonly links: { target: string; line: number }[] = []
+  private readonly data: (ref: string) => string | undefined
+  private readonly editing: boolean
+  /** 数字的来源，按第一次出现的顺序编号 */
+  private readonly notes = new Map<string, { number: number; line: number }>()
+  usesSources = false
 
-  constructor(source: Source, timeZone: string) {
+  constructor(source: Source, timeZone: string, { data, editing }: ParseOptions) {
     this.source = source
     this.timeZone = timeZone
+    this.data = data ?? (() => undefined)
+    this.editing = Boolean(editing)
   }
 
   /** 相同的问题合并成一条，列出所有行号 */
@@ -184,6 +212,18 @@ class Parser {
   }
 
   private block(el: Element, style: BodyStyle): string[] {
+    const ids = this.blockOf(el, style)
+    const note = NOTED.has(el.tagName) ? attr(el, 'source')?.trim() : undefined
+    if (note) ids.push(this.noteLine(note, lineOf(el), el.tagName === 'table' ? undefined : 2))
+    const [first, ...rest] = ids
+    const at = el.sourceCodeLocation
+    if (!this.editing || !first || !at || !(el.tagName === 'chart' || (el.tagName === 'table' && attr(el, 'data') !== undefined))) return ids
+    // 图表和引用数据的表格不能逐格修改，编辑时是一个整体，保存时写回原来的源码
+    this.blocks.get(first)!.local.raw = { html: this.source.html.slice(at.startOffset, at.endOffset), rest }
+    return [first]
+  }
+
+  private blockOf(el: Element, style: BodyStyle): string[] {
     const tag = el.tagName
     const line = lineOf(el)
     if (/^h[1-9]$/.test(tag)) return [this.heading(el, style)]
@@ -227,6 +267,8 @@ class Parser {
         return this.pre(el)
       case 'whiteboard':
         return this.whiteboard(el)
+      case 'chart':
+        return [this.chart(el)]
       case 'table': {
         const caption = childElements(el).find((c) => c.tagName === 'caption')
         const block = this.table(el)
@@ -279,7 +321,8 @@ class Parser {
     if (hasBlocks(el)) this.report('error', line, '标题里只能放文字', '把图片等内容移到标题下面')
     const id = this.text(Number(el.tagName[1]) + 2, line, this.inline(kids(el)), { ...style, ...this.bodyStyle(el) })
     this.blocks.get(id)!.local.anchor = attr(el, 'id') || undefined
-    if (attr(el, 'seq')) this.report('warning', line, '标题的自动编号无法通过接口设置，已忽略', '需要编号时，直接写在标题文字里')
+    const seq = attr(el, 'seq')?.trim()
+    if (seq) this.blocks.get(id)!.local.seq = seq
     return id
   }
 
@@ -415,17 +458,141 @@ class Parser {
     return [this.add(Type.Board, line, {}, { diagram: { syntax: type === 'plantuml' ? 'plantuml' : 'mermaid', code } })]
   }
 
-  private table(el: Element): string {
+  // ───────────────────────── 数据和来源 ─────────────────────────
+
+  /** 读取 data 指向的文件，或写在标签里的数据。文件还没有上传时返回 missing */
+  private dataOf(el: Element): DataTable | 'missing' | null {
+    const ref = attr(el, 'data')?.trim()
     const line = lineOf(el)
-    const kind = attr(el, 'type') ?? ''
+    if (ref !== undefined && !isLocalRef(ref)) {
+      this.report('error', line, `数据只能用本地文件：${ref.slice(0, 60)}`, '下载到本地，写成 data="./数据.csv"')
+      return null
+    }
+    const text = ref === undefined ? textContent(el) : this.data(ref)
+    if (text === undefined) return 'missing'
+    try {
+      if (Buffer.byteLength(text) > MAX_DATA_BYTES) throw new Error('数据超过 2 MB，先汇总再引用')
+      return readData(text)
+    } catch (err) {
+      this.report('error', line, `${ref ? `${ref} ` : ''}${(err as Error).message}`, '用 CSV：第一行是列名，后面每行一条数据')
+      return null
+    }
+  }
+
+  private chart(el: Element): string {
+    const line = lineOf(el)
+    const type = attr(el, 'type') ?? 'bar'
+    const ref = attr(el, 'data')?.trim()
+    const more = ref ? { data: ref } : {}
+    const list = (name: string) => (attr(el, name) ?? '').split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+    if (!Object.hasOwn(CHART_TYPES, type)) this.report('error', line, `没有图表类型「${type}」`, `可用：${Object.entries(CHART_TYPES).map(([k, v]) => `${k}（${v}）`).join('、')}`)
+    const data = this.dataOf(el)
+    const image = (svg: string, alt: string) => this.add(Type.Image, line, { image: { align: 2 } }, { svg, alt, ...more })
+    if (data === 'missing') return image(blankChart(`还没有数据文件 ${ref}`), '')
+    const drawn = data && Object.hasOwn(CHART_TYPES, type) && drawChart(data, {
+      type: type as ChartType, title: attr(el, 'title')?.trim() ?? '', unit: attr(el, 'unit')?.trim() ?? '', x: attr(el, 'x')?.trim() ?? '', y: list('y'), series: attr(el, 'series')?.trim() ?? '', highlight: attr(el, 'highlight')?.trim() ?? '',
+    }, (message, hint, level = 'warning') => this.report(level, line, message, hint))
+    return drawn ? image(drawn.svg, drawn.alt) : image(blankChart('图没有画出来，先改好检查里列出的问题'), '')
+  }
+
+  /** 把数据文件的内容放进表格。表头可以自己写（例如指定多维表格的字段类型），不写时用数据的列名 */
+  private fillTable(el: Element): Element | null {
+    const data = this.dataOf(el)
+    if (!data || data === 'missing') return null
+    const own = [...descendants(el)].find((c) => c.tagName === 'tr')
+    const heads = own ? childElements(own).filter((c) => c.tagName === 'th' || c.tagName === 'td') : []
+    const wanted = heads.length ? heads.map((h) => textContent(h).trim()) : (attr(el, 'columns') ?? '').split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+    const unknown = wanted.filter((c) => !data.columns.includes(c))
+    if (unknown.length) {
+      this.report('error', lineOf(el), `数据里没有列「${unknown.join('」「')}」`, `可用的列：${data.columns.join('、')}`)
+      return null
+    }
+    const columns = (wanted.length ? wanted : data.columns).map((c) => data.columns.indexOf(c))
+    const head = heads.length ? heads.map((h) => serializeOuter(h)).join('') : columns.map((c) => `<th>${esc(data.columns[c]!)}</th>`).join('')
+    const widths = childElements(el).filter((c) => c.tagName === 'colgroup').map((c) => serializeOuter(c)).join('')
+    const body = data.rows.map((row) => `<tr>${columns.map((c) => `<td>${esc(row[c]!)}</td>`).join('')}</tr>`).join('')
+    const [table] = childElements(parseFragment(`<table>${widths}<tr>${head}</tr>${body}</table>`) as unknown as Element)
+    // 生成的单元格没有自己的行号，都算在这个标签上
+    for (const c of descendants(table!)) c.sourceCodeLocation = el.sourceCodeLocation
+    return table!
+  }
+
+  /** 正文里的来源标记：第几条，点了跳到文末的列表 */
+  private marker(note: string, line: number): TextElement {
+    this.usesSources = true
+    if (isPending(note)) return { text_run: { content: '（待确认）', text_element_style: { text_color: 2 } } }
+    const key = note.replace(/\s+/g, ' ')
+    let found = this.notes.get(key)
+    if (!found) this.notes.set(key, (found = { number: this.notes.size + 1, line }))
+    return { text_run: { content: `[${found.number}]`, text_element_style: { text_color: 7, link: { url: `#source-${found.number}` } } } }
+  }
+
+  private noteElements(note: string, color?: number): TextElement[] {
+    const { label, url } = readSourceNote(note)
+    return [{ text_run: { content: label, text_element_style: { ...(color ? { text_color: color } : {}), ...(url ? { link: { url } } : {}) } } }]
+  }
+
+  /** 图和表格的来源，写在它下面 */
+  private noteLine(note: string, line: number, align?: number): string {
+    this.usesSources = true
+    const text = isPending(note) ? [{ text_run: { content: '来源：待确认', text_element_style: { text_color: 2 } } }] : [{ text_run: { content: '来源：', text_element_style: { text_color: 7 } } }, ...this.noteElements(note, 7)]
+    return this.text(Type.Text, line, text, align ? { align } : {})
+  }
+
+  /** 标题编号 1、1.1、1.1.1。飞书没有开放设置编号的接口，所以写进标题文字，增删标题后重新算 */
+  numberHeadings(roots: string[]) {
+    const heads = [...walk(this.blocks, roots)].filter((b) => isHeading(b.block_type) && (this.source.numbered || b.local.seq))
+    const top = Math.min(...heads.map((b) => b.block_type))
+    const counts: number[] = []
+    for (const b of heads) {
+      const depth = b.block_type - top
+      counts.length = Math.min(counts.length, depth + 1)
+      while (counts.length < depth) counts.push(1)
+      counts[depth] = /^\d+$/.test(b.local.seq ?? '') ? Number(b.local.seq) : (counts[depth] ?? 0) + 1
+      if (/^\s*(?:\d{1,2}[.、]|\d{1,2}(?:\.\d{1,2})+\s|[一二三四五六七八九十]+、|第[一二三四五六七八九十\d]+[章节部])/.test(plainText(b.text))) {
+        this.report('warning', b.local.line, '标题会自动编号，文字里又写了一遍编号', '去掉标题文字里的编号')
+      }
+      const [first] = b.text!.elements
+      const label = `${counts.join('.')} `
+      if (first?.text_run && !first.text_run.text_element_style) first.text_run.content = label + first.text_run.content
+      else b.text!.elements.unshift({ text_run: { content: label } })
+    }
+  }
+
+  /** 正文里引用过的来源，列在文末 */
+  sourceList(): string[] {
+    if (!this.notes.size) return []
+    const notes = [...this.notes]
+    return [
+      this.text(Type.Text, notes[0]![1].line, [{ text_run: { content: '数据来源', text_element_style: { bold: true } } }]),
+      ...notes.map(([note, { number, line }]) => this.add(Type.Ordered, line, { text: { elements: this.noteElements(note), style: { sequence: number === 1 ? '1' : 'auto' } } }, { anchor: `source-${number}` })),
+    ]
+  }
+
+  checkSources() {
+    const found = unsourced(this.source)
+    if (found.length) {
+      const names = [...new Set(found.map((f) => f.text))]
+      this.report('warning', found[0]!.line, `有 ${found.length} 处数字没有标来源：${names.slice(0, 8).join('、')}${names.length > 8 ? '等' : ''}`, '写成 <span source="来源">数字</span>，图和表格写 source 属性；还没核实的写 source="待确认"')
+      this.problems.at(-1)!.lines = [...new Set(found.map((f) => f.line))]
+    }
+  }
+
+  private table(source: Element): string {
+    const line = lineOf(source)
+    const ref = attr(source, 'data')?.trim()
+    const more = ref === undefined ? {} : { data: ref }
+    const el = ref === undefined ? source : this.fillTable(source)
+    if (!el) return this.add(Type.Text, line, { text: { elements: [{ text_run: { content: `还没有数据：${ref}`, text_element_style: { text_color: 7 } } }] } }, more)
+    const kind = attr(source, 'type') ?? ''
     const warn = (message: string, hint?: string, level: Problem['level'] = 'warning') => this.report(level, line, message, hint)
     const grid = readGrid(el)
     if (!grid.rows || !grid.cols) {
       warn('表格是空的', undefined, 'error')
       return this.emptyText(line)
     }
-    if (kind === 'sheet') return this.add(Type.Sheet, line, {}, { sheet: readSheet(grid, warn) })
-    if (kind === 'base') return this.add(Type.Bitable, line, {}, { base: readBase(grid, this.timeZone, warn) })
+    if (kind === 'sheet') return this.add(Type.Sheet, line, {}, { sheet: readSheet(grid, warn), ...more })
+    if (kind === 'base') return this.add(Type.Bitable, line, {}, { base: readBase(grid, this.timeZone, warn), ...more })
     if (kind) warn(`表格不支持 type="${kind}"，按普通表格处理`, '可用：sheet（电子表格）、base（多维表格）')
     if (grid.cols > 100) warn(`普通表格最多 100 列，这里有 ${grid.cols} 列`, undefined, 'error')
     if ([...descendants(el)].some((c) => /^t[dhr]$/.test(c.tagName) && (attr(c, 'background-color') ?? attr(c, 'bgcolor') ?? styleOf(c, 'background(?:-color)?')))) {
@@ -445,7 +612,7 @@ class Parser {
           header_row: grid.headerRow, header_column: grid.headerColumn,
         },
       },
-    }, { merges: grid.merges })
+    }, { merges: grid.merges, ...more })
     this.checkSize(id)
     return id
   }
@@ -534,7 +701,11 @@ class Parser {
         continue
       }
       const el = node
-      const inside = (extra: TextStyle) => this.collect(el.childNodes, { ...style, ...this.colors(el), ...extra }, out)
+      const note = attr(el, 'source')?.trim()
+      const inside = (extra: TextStyle) => {
+        this.collect(el.childNodes, { ...style, ...this.colors(el), ...extra, ...(note && this.editing ? { source: note } : {}) }, out)
+        if (note && !this.editing) out.push(this.marker(note, lineOf(el)))
+      }
       const styled = (element: TextElement) => {
         const body = Object.values(element)[0] as { text_element_style?: TextStyle }
         const { link: _, inline_code: __, ...rest } = style
@@ -699,6 +870,9 @@ class Parser {
     }
   }
 }
+
+/** 图表画不出来时占住位置 */
+const blankChart = (text: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 120" width="820" height="120" font-family="sans-serif"><rect width="820" height="120" rx="8" fill="var(--fill)"/><text x="410" y="66" text-anchor="middle" font-size="15" fill="var(--ink-2)">${esc(text)}</text></svg>`
 
 /** 单独使用的 SVG 必须带命名空间 */
 function svgSource(el: Element): string {

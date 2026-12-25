@@ -22,7 +22,7 @@ export function* descendants(root: Tree.ParentNode): Generator<Element> {
 }
 
 /** HTML 解析器不认自定义标签的自闭合写法，会把后面的内容都当成它的子节点 */
-const SELF_CLOSING = /<(file|iframe|video|audio|chat-card|chat_card|cite|whiteboard|latex|callout|grid|column|checkbox|span|p|time|bookmark|button|sheet|bitable|task|okr|poll|mindnote|sub-page-list|html5-block|synced_reference)(?![\w-])((?:"[^"]*"|'[^']*'|[^'"<>])*?)\/>/gi
+const SELF_CLOSING = /<(chart|file|iframe|video|audio|chat-card|chat_card|cite|whiteboard|latex|callout|grid|column|checkbox|span|p|time|bookmark|button|sheet|bitable|task|okr|poll|mindnote|sub-page-list|html5-block|synced_reference)(?![\w-])((?:"[^"]*"|'[^']*'|[^'"<>])*?)\/>/gi
 
 export type Mode = 'feishu' | 'free'
 
@@ -35,7 +35,10 @@ export interface Source {
   style: string
   /** 飞书文档模式的配色 */
   palette: string
+  /** 所有标题自动编号 */
+  numbered: boolean
   title: string
+  titleLine: number
   cover: string
 }
 
@@ -53,8 +56,10 @@ export function readSource(input: string): Source {
     mode: meta('mode').toLowerCase() === 'free' ? 'free' : 'feishu',
     style: meta('style').toLowerCase(),
     palette: meta('palette').toLowerCase(),
+    numbered: meta('numbering').toLowerCase() === 'auto',
     cover: meta('cover'),
     title: title ? textContent(title).replace(/\s+/g, ' ').trim() : '',
+    titleLine: title ? lineOf(title) : 0,
   }
 }
 

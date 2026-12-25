@@ -13,10 +13,11 @@ import { CONTENT_DIR } from '../src/free/presets.ts'
 import { page } from './helpers.ts'
 
 const ZONE = 'Asia/Shanghai'
-const parse = (html: string) => parseCloudDoc(readSource(html), ZONE)
+const DATA: Record<string, string> = { './a.csv': '月份,收入\n一月,120\n二月,135' }
+const parse = (html: string, editing = false) => parseCloudDoc(readSource(html), ZONE, { data: (ref) => DATA[ref], editing })
 /** 打开编辑器：经过编辑器自己的格式检查，得到它会提交回来的内容 */
 const open = (html: string) => {
-  const node = Node.fromJSON(schema, toEditable(parse(html), { timeZone: ZONE, palette: '', asset: () => undefined }))
+  const node = Node.fromJSON(schema, toEditable(parse(html, true), { timeZone: ZONE, palette: '', asset: () => undefined }))
   node.check()
   const [title, ...content] = node.toJSON().content as EditNode[]
   return { title: title!.content?.[0]?.text ?? '', content }
@@ -96,6 +97,35 @@ describe('在网页上编辑飞书文档', () => {
   it('复制标题后，跳转用的 id 只留一个', () => {
     const html = save(page('<h1 id="a">一</h1>'), ([h]) => [h!, structuredClone(h!)])
     assert.equal(bodyOf(html), '<h1 id="a">一</h1>\n<h1>一</h1>')
+  })
+
+  it('图表和引用数据的表格是一个整体；改别处时原样保留，来源、编号不会写进源码', () => {
+    const body = `<h1 seq="auto">结论</h1>
+<p>收入 <span source="2026 年报">905 万元</span>，份额 <b source="待确认">18%</b>。</p>
+<chart type="bar" data="./a.csv" title="月收入" source="财务系统"></chart>
+<table type="sheet" data="./a.csv"></table>
+<chart type="pie">渠道,数
+甲,3
+乙,5</chart>
+<p>结尾</p>`
+    const html = page(body, '<title>测试</title><meta name="numbering" content="auto">')
+    const { content } = open(html)
+    assert.deepEqual(content.map((n) => n.type), ['heading', 'paragraph', 'embed', 'embed', 'embed', 'paragraph'])
+    assert.equal(content[0]!.content![0]!.text, '结论')
+    assert.match(String(content[2]!.attrs!.view), /<img[^>]*柱状图：月收入[\s\S]*来源：/)
+    assert.match(String(content[3]!.attrs!.view), /<td>一月<\/td>/)
+    assert.equal(save(html), html)
+    assert.equal(bodyOf(save(html, (c) => [...c.slice(0, -1), text('改过的结尾')])), bodyOf(html).replace('<p>结尾</p>', '<p>改过的结尾</p>'))
+    // 改了标题和带来源的段落，编号方式和来源都还在
+    const edited = save(html, (c) => {
+      c[0]!.content![0]!.text = '新的结论'
+      c[1]!.content![0]!.text = '上半年收入 '
+      return c
+    })
+    assert.match(edited, /<h1 seq="auto">新的结论<\/h1>/)
+    assert.match(edited, /<p>上半年收入 <span source="2026 年报">905 万元<\/span>，份额 <span source="待确认"><strong>18%<\/strong><\/span>。<\/p>/)
+    assert.match(seen(edited).body, /1 新的结论[\s\S]*上半年收入 905 万元[\s\S]*\[1\][\s\S]*（待确认）[\s\S]*数据来源[\s\S]*2026 年报/)
+    assert.deepEqual(seen(rewrite(html)), seen(html))
   })
 
   it('拒绝不认识的内容', () => {

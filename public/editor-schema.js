@@ -57,7 +57,7 @@ const nodes = {
   },
   heading: {
     content: 'inline*', group: 'block', defining: true,
-    attrs: { ...look, level: { default: 1 }, id: { default: '' } },
+    attrs: { ...look, level: { default: 1 }, id: { default: '' }, seq: { default: '' } },
     parseDOM: [1, 2, 3, 4, 5, 6].map((level) => ({ tag: `h${level}`, getAttrs: (dom) => ({ level, align: alignOf(dom) }) })),
     toDOM(node) {
       const { level } = node.attrs
@@ -95,7 +95,7 @@ const nodes = {
   },
   summary: {
     content: 'inline*', defining: true,
-    attrs: { ...look, level: { default: 0 }, id: { default: '' } },
+    attrs: { ...look, level: { default: 0 }, id: { default: '' }, seq: { default: '' } },
     parseDOM: [restore('summary')],
     toDOM: (node) => ['div', { ...keep(node), class: classes('ed-summary', node.attrs.level && `hd hd-${node.attrs.level}`, ...lookClasses(node.attrs)) }, 0],
   },
@@ -159,6 +159,12 @@ const marks = {
     attrs: { href: {} }, inclusive: false,
     parseDOM: [{ tag: 'a[href]', getAttrs: (dom) => (/^(https?:|mailto:|tel:|lark:|feishu:|#)/i.test(dom.getAttribute('href')) ? { href: dom.getAttribute('href') } : false) }],
     toDOM: (mark) => ['a', { href: mark.attrs.href, rel: 'noopener noreferrer' }, 0],
+  },
+  // 数字的来源，保存时写回 source 属性。编辑时用虚线标出，鼠标移上去能看到
+  source: {
+    attrs: { note: {} }, inclusive: false,
+    parseDOM: [{ tag: 'span[data-source]', getAttrs: (dom) => ({ note: dom.dataset.source }) }],
+    toDOM: (mark) => ['span', { class: 'ed-source', 'data-source': mark.attrs.note, title: `来源：${mark.attrs.note}` }, 0],
   },
   color: tinted('fc'),
   highlight: tinted('bg'),

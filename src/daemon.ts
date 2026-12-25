@@ -125,7 +125,11 @@ WantedBy=${isRoot ? 'multi-user.target' : 'default.target'}
       await systemctl('enable', name)
       if (!lingers) console.log(`提示：退出登录后服务会停止。要一直运行，执行一次 sudo loginctl enable-linger ${userInfo().username}`)
     },
-    start: async () => void (await systemctl('start', name)),
+    async start() {
+      // systemd 限制 10 秒内最多启动 5 次，用来拦住反复崩溃的程序。用户自己连着更新、重启不该被拦，先清掉计数
+      await systemctl('reset-failed', name).catch(() => {})
+      await systemctl('start', name)
+    },
     stop: async () => void (await systemctl('stop', name).catch(() => {})),
     async uninstall() {
       await systemctl('disable', '--now', name).catch(() => {})

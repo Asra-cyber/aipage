@@ -331,7 +331,7 @@ async function editFree(id, data) {
     async close() {
       title.removeAttribute('contenteditable')
       title.removeAttribute('title')
-      await swapFrame(`/d/${id}/raw`)
+      await swapFrame(`/d/${id}/raw?review`)
     },
   }
 }

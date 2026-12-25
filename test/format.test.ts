@@ -36,6 +36,26 @@ describe('标题', () => {
   })
 })
 
+describe('标题编号', () => {
+  const titles = (body: string, head?: string) => {
+    const d = parse(body, head)
+    return { all: d.roots.filter((b) => b.block_type <= 11 && b.block_type >= 3).map(text), problems: d.problems.map((p) => p.message) }
+  }
+  const AUTO = '<title>页</title><meta name="numbering" content="auto">'
+
+  it('按层级编成 1、1.1、1.1.1，最高一级从 1 开始', () => {
+    assert.deepEqual(titles('<h2>甲</h2><h3>乙</h3><h3>丙</h3><h4>丁</h4><h2>戊</h2><h3>己</h3>', AUTO).all, ['1 甲', '1.1 乙', '1.2 丙', '1.2.1 丁', '2 戊', '2.1 己'])
+    // 跳过了一级也不会出错
+    assert.deepEqual(titles('<h1>甲</h1><h3>乙</h3><h2><strong>丙</strong></h2>', AUTO).all, ['1 甲', '1.1.1 乙', '1.2 丙'])
+  })
+
+  it('只给写了 seq 的标题编号，可以指定从几开始；重复编号会提醒', () => {
+    assert.deepEqual(titles('<h1>前言</h1><h1 seq="auto">甲</h1><h1 seq="5">乙</h1><h1 seq="auto">丙</h1>').all, ['前言', '1 甲', '5 乙', '6 丙'])
+    assert.match(titles('<h1>1. 背景</h1><h1>2026 年计划</h1>', AUTO).problems.join(), /文字里又写了一遍编号/)
+    assert.deepEqual(titles('<h1>2026 年计划</h1>', AUTO).problems, [])
+  })
+})
+
 describe('文字', () => {
   it('样式、颜色和链接', () => {
     const { first } = parse('<p><b>粗</b><i>斜</i><u>线</u><del>删</del><code>码</code><span text-color="red" background-color="light-blue">色</span><a href="https://a.com/?x=1&amp;y=2">链</a></p>')
@@ -186,9 +206,9 @@ describe('飞书官方工具的写法', () => {
   })
   it('接口做不到的给出代替写法，能保留的内容都保留', () => {
     const d = parse('<h1 seq="auto">标题</h1><bookmark name="站点" href="https://a.com"></bookmark><button action="OpenLink" src="https://b.com">打开</button><table><caption>表名</caption><tr><td vertical-align="middle" background-color="light-red">1</td></tr></table><sheet type="blank"/><task task-id="x"/><p>他说<q>好</q></p>')
-    assert.deepEqual(d.roots.filter((b) => b.text).map(text), ['标题', '站点', '打开', '表名', '他说“好”'])
+    assert.deepEqual(d.roots.filter((b) => b.text).map(text), ['1 标题', '站点', '打开', '表名', '他说“好”'])
     assert.deepEqual(d.problems.filter((p) => p.level === 'error').map((p) => p.hint), ['新表格写成 <table type="sheet">，数据直接写在里面', '用 <checkbox> 或多维表格代替'])
-    assert.equal(d.problems.filter((p) => p.level === 'warning').length, 5)
+    assert.equal(d.problems.filter((p) => p.level === 'warning').length, 4)
   })
   it('嵌套规则和真实接口的测试结果一致', () => {
     const body: Record<string, string> = { 代码: '<pre><code>x</code></pre>', 图片: '<img src="a.png">', 附件: '<file src="a.txt"></file>', 表格: '<table><tr><td>1</td></tr></table>', 电子表格: '<table type="sheet"><tr><td>1</td></tr></table>', 多维表格: '<table type="base"><tr><th>a</th></tr></table>', 高亮块: '<callout><p>x</p></callout>', 引用: '<blockquote><p>x</p></blockquote>', 分栏: '<grid><column>1</column><column>2</column></grid>', 画板: '<whiteboard>graph LR</whiteboard>', 分割线: '<hr>' }

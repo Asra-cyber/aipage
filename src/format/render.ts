@@ -25,6 +25,8 @@ export interface RenderOptions {
   timeZone: string
   /** 本地文件在网页里的地址；还没有上传时返回 undefined */
   asset: (ref: string) => AssetInfo | undefined
+  /** 带上源码行号，网页据此知道评论的是哪一段 */
+  lines?: boolean
 }
 
 /** 页面需要额外加载的能力 */
@@ -126,7 +128,8 @@ class Renderer {
     blocks.forEach((b, i) => {
       const group = GROUPS[b.block_type]
       if (group && blocks[i - 1]?.block_type !== b.block_type) out += group[0]
-      out += this.block(b, numbers[i]!)
+      const body = this.block(b, numbers[i]!)
+      out += this.options.lines ? body.replace(/^<[a-z][a-z0-9]*/, (tag) => `${tag} data-source-line="${b.local.line}"`) : body
       if (group && blocks[i + 1]?.block_type !== b.block_type) out += group[1]
     })
     return out
@@ -145,7 +148,7 @@ class Renderer {
       case Type.Bullet:
       case Type.Ordered:
         return (
-          `<li${b.block_type === Type.Ordered ? ` value="${number}"` : ''}${classAttr(...bodyClasses(style))}>` +
+          `<li${b.block_type === Type.Ordered ? ` value="${number}"` : ''}${b.local.anchor ? ` id="${esc(b.local.anchor)}"` : ''}${classAttr(...bodyClasses(style))}>` +
           `<div>${this.inline(b.text)}</div>${this.list(b.children)}</li>`
         )
       case Type.Todo: {
@@ -252,7 +255,7 @@ class Renderer {
   private image(b: Block): string {
     const { src, svg, width } = b.local
     const caption = b.image!.caption?.content ?? ''
-    if (svg) return figure(this.svg(svg, `alt="${esc(caption)}"${width ? ` style="width:${width}px"` : ''}`), b.image!.align, caption)
+    if (svg) return figure(this.svg(svg, `alt="${esc(caption || b.local.alt || '')}"${width ? ` style="width:${width}px"` : ''}`), b.image!.align, caption)
     const remote = /^(?:https?:|data:)/i.test(src!)
     const asset = remote ? { url: src!, size: 0 } as AssetInfo : this.options.asset(src!)
     if (!asset) return missing('图片', src!)

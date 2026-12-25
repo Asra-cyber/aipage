@@ -60,7 +60,8 @@ jobs:
       - name: 重复部署、重启和卸载
         run: |
           sh deploy.sh
-          ~/.aipage/service restart
+          # 次数要超过 systemd 的启动上限（10 秒 5 次）
+          for i in $(seq 7); do ~/.aipage/service restart; done
           ~/.aipage/service logs | grep 已启动
       - name: 更新到最新发布的版本
         run: |

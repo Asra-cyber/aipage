@@ -103,15 +103,16 @@ export class EditReader {
   }
 
   private node(b: Block): EditNode {
+    if (b.local.raw) return { type: 'embed', attrs: { source: b.local.raw.html, view: this.view(b) } }
     const heading = isHeading(b.block_type)
     if (heading || b.block_type === Type.Text) {
       const style = b.text!.style
-      const attrs = { ...lookOf(style), ...(heading ? { level: b.block_type - 2, id: b.local.anchor ?? '' } : {}) }
+      const attrs = { ...lookOf(style), ...(heading ? { level: b.block_type - 2, id: b.local.anchor ?? '', seq: b.local.seq ?? '' } : {}) }
       const content = this.inline(b.text)
       if (b.children.length) {
         return {
           type: 'details', attrs: { open: style?.folded === false },
-          content: [{ type: 'summary', attrs: { level: 0, id: '', ...attrs }, content }, { type: 'nest', content: this.nodes(b.children) }],
+          content: [{ type: 'summary', attrs: { level: 0, id: '', seq: '', ...attrs }, content }, { type: 'nest', content: this.nodes(b.children) }],
         }
       }
       return heading ? { type: 'heading', attrs, content } : { type: 'paragraph', attrs: { ...attrs, indent: Boolean(style?.indentation_level) }, content }
@@ -158,6 +159,7 @@ export class EditReader {
   /** 不能直接输入的内容，在编辑器里用和阅读时一样的网页显示 */
   private view(b: Block): string {
     if (!this.options) return ''
+    if (b.local.raw) return renderCloudDoc({ blocks: this.blocks, roots: [b.block_id, ...b.local.raw.rest], cover: '', palette: this.options.palette }, this.options).html
     const blocks = new Map([[b.block_id, b]])
     return renderCloudDoc({ blocks, roots: [b.block_id], cover: '', palette: this.options.palette }, this.options).html
   }
@@ -196,6 +198,7 @@ function marksOf(style: TextStyle | undefined): EditMark[] {
   if (!style) return []
   const marks: EditMark[] = []
   if (style.link) marks.push({ type: 'link', attrs: { href: style.link.url } })
+  if (style.source) marks.push({ type: 'source', attrs: { note: style.source } })
   if (style.text_color) marks.push({ type: 'color', attrs: { c: style.text_color } })
   if (style.background_color) marks.push({ type: 'highlight', attrs: { c: style.background_color } })
   if (style.bold) marks.push({ type: 'strong' })
@@ -301,7 +304,7 @@ const attrText = (name: string, value: string | undefined) => (value ? ` ${name}
 const look = (node: EditNode) => attrText('align', ['', 'left', 'center', 'right'][num(node, 'align')]) + attrText('background-color', BACKGROUND_BY_ID.get(num(node, 'bg')))
 
 const MARKS: Record<string, string> = { strong: 'strong', em: 'em', underline: 'u', strike: 'del', code: 'code' }
-const MARK_ORDER = ['link', 'span', 'strong', 'em', 'underline', 'strike', 'code']
+const MARK_ORDER = ['link', 'source', 'span', 'strong', 'em', 'underline', 'strike', 'code']
 
 /** 一段文字外面要套的标签，从外到内 */
 function tagsOf(marks: EditMark[] = []): { open: string; close: string }[] {
@@ -311,6 +314,7 @@ function tagsOf(marks: EditMark[] = []): { open: string; close: string }[] {
     if (type === 'span') return color ? [{ open: `<span${color}>`, close: '</span>' }] : []
     if (!has.has(type)) return []
     if (type === 'link') return [{ open: `<a href="${quote(String(has.get(type)!.href ?? ''))}">`, close: '</a>' }]
+    if (type === 'source') return [{ open: `<span source="${quote(String(has.get(type)!.note ?? ''))}">`, close: '</span>' }]
     return [{ open: `<${MARKS[type]}>`, close: `</${MARKS[type]}>` }]
   })
 }
@@ -377,7 +381,7 @@ function nodeHtml(node: EditNode): string {
     case 'heading':
     case 'summary': {
       const level = Math.min(9, num(node, 'level'))
-      return level ? `<h${level}${attrText('id', str(node, 'id'))}${look(node)}>${inlineHtml(kids)}</h${level}>` : inlineHtml(kids)
+      return level ? `<h${level}${attrText('id', str(node, 'id'))}${attrText('seq', str(node, 'seq'))}${look(node)}>${inlineHtml(kids)}</h${level}>` : inlineHtml(kids)
     }
     case 'bullet_list':
       return `<ul>\n${kids.map((li) => `  <li${look(kidsOf(li)[0] ?? li)}>${itemHtml(li)}</li>`).join('\n')}\n</ul>`

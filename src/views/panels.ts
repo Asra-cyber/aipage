@@ -15,8 +15,8 @@ const ROLE_LABELS: Record<Role, string> = { owner: '作者，可以管理', edit
 /** 一句话说明谁能看、谁能改 */
 function accessText(share: Share, canEdit: boolean): string {
   if (share === 'private') return '其他人拿到链接也打不开'
-  const members = canEdit ? '能登录这个服务的人可以编辑' : '能登录这个服务的人可以查看'
-  return share === 'members' ? `拿到链接后，${members}` : `拿到链接的任何人都能查看${canEdit ? `，${members}` : ''}`
+  const members = canEdit ? '能登录这个服务的人可以编辑' : '能登录这个服务的人可以查看和评论'
+  return share === 'members' ? `拿到链接后，${members}` : `拿到链接的任何人都能查看，${canEdit ? members : '登录后可以评论'}`
 }
 
 export function detailsPanel({ doc, role, share, people, local, guest, timeZone }: { doc: Doc; role: Role; share: Share; people: People; local: boolean; guest: boolean; timeZone: string }): string {
@@ -61,7 +61,7 @@ ${visits.length ? html`<p>${people.length ? `${people.length} 位登录的用户
 <ul class="visits">${people.map((v) => row(personOf(v.user), note(v)))}${guests && row(undefined, note(guests), '没有登录的访客')}</ul>`.value
 }
 
-const OPTIONS: [Share, string][] = [['private', '链接发给别人也打不开'], ['members', '拿到链接，并且能用飞书登录这个服务的人'], ['public', '拿到链接就能看，不用登录']]
+const OPTIONS: [Share, string][] = [['private', '链接发给别人也打不开'], ['members', '拿到链接，并且能用飞书登录这个服务的人。可以评论，也能看到已有的评论'], ['public', '拿到链接就能看，不用登录。登录后能看到和发表评论']]
 
 /** 所有者改分享范围。选公开时要再确认一次 */
 export function shareDialog({ doc, share, limit, local, url }: { doc: Doc; share: Share; limit: Share; local: boolean; url: string }): Raw {
