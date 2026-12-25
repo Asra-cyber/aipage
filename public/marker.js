@@ -13,7 +13,7 @@
     const events = new AbortController()
     const { signal } = events
     const style = document.createElement('style')
-    style.textContent = `::highlight(aipage-comment){background-color:rgb(250 176 5 / 0.24)}::highlight(aipage-active){background-color:rgb(250 176 5 / 0.52)}
+    style.textContent = `::highlight(aipage-comment){text-decoration:underline 2px rgb(234 176 32 / 0.75);text-underline-offset:4px}::highlight(aipage-active){text-decoration:underline 3px rgb(224 140 0);text-underline-offset:4px}
 [data-aipage-comment]{outline:2px solid rgb(250 176 5 / 0.6)!important;outline-offset:4px}[data-aipage-comment="active"]{outline-color:rgb(230 150 0)!important}`
     document.head.append(style)
 
