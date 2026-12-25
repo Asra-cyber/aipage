@@ -50,7 +50,7 @@ export function tocNav(toc: TocItem[], mini = false): Raw | null {
     }
     return html`<ul>${rows}</ul>`
   }
-  return html`<nav class="toc${mini && ' is-mini'}" aria-label="目录"><div class="toc-panel"><p>目录<button type="button" class="toc-toggle" aria-label="${mini ? '固定目录' : '收起目录'}" title="${mini ? '固定目录' : '收起目录'}">${raw('<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.500h14v11H3zM12.500 4.500v11M6 8l2 2-2 2"/></svg>')}</button></p><div class="toc-list">${list(0, items.length)}</div></div></nav>`
+  return html`<nav class="toc${mini && ' is-mini'}" aria-label="目录"><div class="toc-panel"><p>目录<button type="button" class="toc-toggle" aria-label="${mini ? '固定目录' : '收起目录'}" title="${mini ? '固定目录' : '收起目录'}">${raw('<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-5 5 5 5M9 5l-5 5 5 5"/></svg>')}</button></p><div class="toc-list">${list(0, items.length)}</div></div></nav>`
 }
 
 export function standalonePage(title: string, article: Pick<Rendered, 'cover' | 'html'>, toc: TocItem[], head: Raw, theme = ''): string {
@@ -70,10 +70,10 @@ ${tocNav(toc)}
 }
 
 /** 在线预览：样式和脚本引用服务上的文件 */
-/** 缩略图不加载脚本，图表的位置留空 */
+/** 缩略图不加载脚本，图表的位置留空，也不显示目录 */
 export const linkedHead = (features: Feature[], palette: string, thumb = false): Raw => html`<link rel="stylesheet" href="/static/article.css"><style>${raw(paletteCss(paletteOf(palette)))}</style>
 ${features.includes('math') && raw('<link rel="stylesheet" href="/static/katex/katex.min.css">')}
-${thumb && raw('<style>pre.mermaid{height:260px;color:transparent!important}</style>')}
+${thumb && raw('<style>pre.mermaid{height:260px;color:transparent!important}.with-toc{--left:40px}.toc{display:none}</style>')}
 ${!thumb && features.includes('mermaid') && raw('<script src="/static/mermaid.min.js" defer></script>')}
 ${!thumb && raw('<script src="/static/article.js" defer></script>')}`
 

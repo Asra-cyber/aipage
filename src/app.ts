@@ -7,7 +7,7 @@ import { bearer, type Env, privateApi, publicApi } from './api.ts'
 import { Auth, GUEST, LOGIN_SECONDS, safeNext, SESSION_SECONDS } from './auth.ts'
 import { DEFAULT_URL } from './cli/client.ts'
 import { canonicalUrl, canSetupInBrowser, type Config, isConfigured, isTrustedHost, saveCredentials } from './config.ts'
-import type { Store } from './db.ts'
+import type { Doc, Store } from './db.ts'
 import { ApiError } from './errors.ts'
 import { CLI_PACKAGE, IMPORT_MAP, LIBRARIES, linkedHead, PUBLIC_DIR, standalonePage, VENDOR } from './export.ts'
 import { AuthExpiredError, RateLimiter } from './feishu/http.ts'
@@ -29,7 +29,7 @@ import { homePage } from './views/home.ts'
 import type { Theme } from './views/layout.ts'
 import { devicePage, loginPage, missingPage, setupPage, waitingPage } from './views/login.ts'
 import { aiPage, templatesPage } from './views/pages.ts'
-import { detailsPanel, historyPanel, visitsPanel } from './views/panels.ts'
+import { changesPanel, detailsPanel, historyPanel, visitsPanel } from './views/panels.ts'
 
 const CSP = [
   "default-src 'self'",
@@ -315,8 +315,8 @@ export function createApp(config: Config, store: Store): Hono<Env> {
     const article = doc.mode === 'feishu' ? await library.article(doc, { lines: !found.guest }) : undefined
     return c.html(
       detailPage({
-        viewer, doc, role, comments: !found.guest, docs: viewer.guest ? [] : store.docs(viewer.owner), people: library.people(doc, viewer), share: library.shareOf(doc), shareLimit: config.shareLimit, local: auth.local, url: `${config.baseUrl}/d/${doc.id}/`,
-        theme: themeOf(c), railClosed: getCookie(c, 'rail') === 'closed', tocClosed: getCookie(c, 'toc') === 'closed', timeZone: config.timeZone,
+        viewer, doc, role, comments: !found.guest, docs: viewer.guest ? [] : store.docs(viewer.owner), people: library.people(doc, found.guest), share: library.shareOf(doc), shareLimit: config.shareLimit, local: auth.local, url: `${config.baseUrl}/d/${doc.id}/`,
+        theme: themeOf(c), tocClosed: getCookie(c, 'toc') === 'closed', reviewClosed: getCookie(c, 'review') === 'closed', live: found.guest ? 0 : library.review.live(doc, viewer.owner), timeZone: config.timeZone,
         article,
       }),
     )
@@ -324,14 +324,25 @@ export function createApp(config: Config, store: Store): Hono<Env> {
 
   // 右上角菜单里的面板
   app.get('/d/:id/details', async (c) => {
-    const viewer = c.get('viewer')
     const found = await openDoc(c, 'reader')
     if (!found) return c.notFound()
-    return c.html(detailsPanel({ ...found, share: library.shareOf(found.doc), people: library.people(found.doc, viewer), local: auth.local, guest: Boolean(viewer.guest), timeZone: config.timeZone }))
+    return c.html(detailsPanel({ ...found, share: library.shareOf(found.doc), people: library.people(found.doc, found.guest), local: auth.local, guest: Boolean(found.guest), timeZone: config.timeZone }))
   })
   app.get('/d/:id/history', async (c) => {
     const found = await openDoc(c)
-    return found ? c.html(historyPanel({ doc: found.doc, revisions: library.revisions(found.doc), personOf: (id) => library.person(id), timeZone: config.timeZone })) : c.notFound()
+    if (!found) return c.notFound()
+    const revisions = library.revisions(found.doc)
+    return c.html(historyPanel({ revisions, latest: revisions[0] ? changesOf(found.doc, revisions[0].id) : '', personOf: (id) => library.person(id), timeZone: config.timeZone }))
+  })
+  const changesOf = (doc: Doc, id: number) => {
+    const found = library.comparison(doc, id)
+    return found ? changesPanel({ doc, latest: library.revisions(doc)[0]?.id === id, ...found }) : ''
+  }
+  /** 某一版改了哪些地方，在修改历史里点开时取 */
+  app.get('/d/:id/history/:revision', async (c) => {
+    const found = await openDoc(c)
+    const changes = found && changesOf(found.doc, Number(c.req.param('revision')))
+    return changes ? c.html(changes) : c.notFound()
   })
   app.get('/d/:id/visits', async (c) => {
     const found = await openDoc(c)

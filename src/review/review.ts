@@ -33,9 +33,10 @@ export interface CommentView {
   created_at: number
 }
 
-/** 给人看的一句话：不带用户 ID，换成姓名 */
-export type SignedNote = Omit<Note, 'by'> & { name?: string }
+/** 给人看的一句话：不带用户 ID，换成姓名。face 是网页上显示的头像 */
+export type SignedNote = Omit<Note, 'by'> & { name?: string; face?: string }
 type NameOf = (user: string) => string | undefined
+type SignOf = (user: string) => { name: string; face?: string } | undefined
 
 /** 作者能处理所有评论，其他人只能处理自己写的 */
 export interface Rights {
@@ -206,21 +207,21 @@ export class Review {
     return states.length ? Object.fromEntries([...new Set(states)].map((s) => [s, states.filter((x) => x === s).length])) : undefined
   }
 
-  private signed = (doc: Doc, notes: Note[], nameOf: NameOf): SignedNote[] =>
-    notes.map(({ by, ...n }) => {
-      const name = n.author === 'user' && !n.from ? nameOf(by ?? doc.owner) : undefined
-      return { ...n, ...(name ? { name } : {}) }
-    })
+  /** 还没关闭、这个人看得到的评论有几条 */
+  live = (doc: Doc, user: string): number => this.store.comments(doc.id).filter((c) => c.state !== 'closed' && this.visible(doc, c, user)).length
+
+  private signed = (doc: Doc, notes: Note[], signOf: SignOf): SignedNote[] =>
+    notes.map(({ by, ...n }) => ({ ...n, ...(n.author === 'user' && !n.from ? signOf(by ?? doc.owner) : undefined) }))
 
   /** 按在文中的先后排列，对全文提的放在最前。user 是正在看的人 */
-  view(doc: Doc, user: string, nameOf: NameOf): CommentView[] {
+  view(doc: Doc, user: string, signOf: SignOf): CommentView[] {
     const comments = this.store.comments(doc.id).filter((c) => this.visible(doc, c, user))
     if (!comments.length) return []
     const passages = this.passages(doc)
     const order = (c: Comment) => (c.kind === 'page' ? -1 : c.first < 0 ? Number.POSITIVE_INFINITY : c.first)
     return comments.sort((a, b) => order(a) - order(b) || a.created_at - b.created_at).map((c) => {
       const { id, state, kind, quote, label, created_at } = c
-      const base = { id, state, kind, quote, label, notes: this.signed(doc, c.notes, nameOf), can: this.rights(doc, c, user), created_at, line: 0, end_line: 0, nth: 0, total: 0 }
+      const base = { id, state, kind, quote, label, notes: this.signed(doc, c.notes, signOf), can: this.rights(doc, c, user), created_at, line: 0, end_line: 0, nth: 0, total: 0 }
       if (kind === 'page') return { ...base, text: 'kept' as const }
       if (c.first < 0) return { ...base, text: 'gone' as const }
       const [from, to] = [passages.list[c.first]!, passages.list[c.last]!]
@@ -268,7 +269,10 @@ export class Review {
       tasks: open.sort((a, b) => a.first - b.first).map((c) => {
         const [from, to] = [passages!.list[c.first], passages!.list[c.last]]
         const where = c.kind === 'page' ? '全文' : !from ? '原文已经删掉' : c.kind === 'block' ? c.label : c.label || '正文'
-        return { id: c.id, quote: c.quote, where, lines: from ? [...new Set([from.line, to!.endLine])] : [], source: from ? snapshot(passages!, c).source.slice(0, 4000) : (c.before?.source ?? '').slice(0, 4000), notes: this.signed(doc, c.notes, (user) => (user === doc.owner ? undefined : nameOf(user))) }
+        return { id: c.id, quote: c.quote, where, lines: from ? [...new Set([from.line, to!.endLine])] : [], source: from ? snapshot(passages!, c).source.slice(0, 4000) : (c.before?.source ?? '').slice(0, 4000), notes: this.signed(doc, c.notes, (user) => {
+          const name = user === doc.owner ? undefined : nameOf(user)
+          return name ? { name } : undefined
+        }) }
       }),
     }
   }

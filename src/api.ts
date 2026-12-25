@@ -18,7 +18,8 @@ import { STYLES, styleCss, TEMPLATES, templateSource } from './free/presets.ts'
 import { guide } from './guide.ts'
 import type { Edit, Inspection, Library } from './library.ts'
 import { allows, type Role, SHARES } from './sharing.ts'
-import { avatars, byline } from './views/people.ts'
+import { formatWhen } from './views/home.ts'
+import { avatar, avatars, byline } from './views/people.ts'
 
 export type Env = { Variables: { viewer: Viewer; via: 'web' | 'cli' } }
 
@@ -198,7 +199,7 @@ export function privateApi(config: Config, store: Store, library: Library) {
     if (!next) throw new ApiError(400, 'INVALID_ARGUMENT', `没有分享范围「${share}」`, `可选 ${SHARES.join('、')}`)
     const doc = await find(c)
     if (next === 'public' && doc.share !== 'public' && c.get('via') === 'cli') {
-      throw new ApiError(403, 'NEEDS_PERSON', '公开到互联网要由人在网页上确认', `打开 ${config.baseUrl}/d/${doc.id}/ ，点「分享」`)
+      throw new ApiError(403, 'NEEDS_PERSON', '公开到互联网要由人在网页上确认', `打开 ${config.baseUrl}/d/${doc.id}/ ，在右上角的菜单里点「分享」`)
     }
     return c.json(summary(library.setShare(doc, next, can_edit === true), config.baseUrl))
   })
@@ -231,8 +232,8 @@ export function privateApi(config: Config, store: Store, library: Library) {
   // ── 在网页上编辑 ──
 
   /** 编辑器需要跟着变的部分：作者和协作者、目录、问题 */
-  const around = (doc: Doc, role: Role, viewer: Viewer, inspection: Inspection) => ({
-    ...summary(doc, config.baseUrl, role), byline: byline(doc, library.people(doc, viewer), config.timeZone).value, avatars: avatars(library.people(doc, viewer)).value, problems: library.locate(doc, inspection), toc: inspection.toc, toc_html: tocNav(inspection.toc)?.value ?? '',
+  const around = (doc: Doc, role: Role, inspection: Inspection) => ({
+    ...summary(doc, config.baseUrl, role), byline: byline(doc, library.people(doc), config.timeZone).value, avatars: avatars(library.people(doc)).value, problems: library.locate(doc, inspection), toc: inspection.toc, toc_html: tocNav(inspection.toc)?.value ?? '',
   })
 
   api.get('/documents/:id/content', async (c) => {
@@ -241,7 +242,7 @@ export function privateApi(config: Config, store: Store, library: Library) {
     const recent = library.recentEditor(doc, viewer) ?? null
     if (doc.mode === 'free') return c.json({ ...summary(doc, config.baseUrl, role), recent, html: doc.html })
     const { inspection, ...rest } = library.editable(doc)
-    return c.json({ ...around(doc, role, viewer, inspection), recent, ...rest })
+    return c.json({ ...around(doc, role, inspection), recent, ...rest })
   })
 
   /** 自动保存。base 是上一次拿到的 updated_at，用来发现别处的修改 */
@@ -256,7 +257,7 @@ export function privateApi(config: Config, store: Store, library: Library) {
     else throw new ApiError(400, 'INVALID_ARGUMENT', '需要 title 和 content，或者 html 和 changes')
     const { doc: before, role } = await open(c, 'editor')
     const { doc, inspection } = await library.saveEdit(c.get('viewer'), before, edit, { base, force: body.force === true, done: body.done === true })
-    return c.json(around(doc, role, c.get('viewer'), inspection))
+    return c.json(around(doc, role, inspection))
   })
 
   /** 把一小段 HTML 换成编辑器里的内容 */
@@ -299,6 +300,11 @@ export function privateApi(config: Config, store: Store, library: Library) {
   // 能打开文档并且登录了的人都能评论。交给 AI、取回飞书里的评论，以及 AI 取走和回复，都只有作者可以
 
   const nameOf = (user: string) => (library.local ? undefined : library.person(user)?.name)
+  /** 网页上每句话前面的头像和姓名，时间和标题下面的用同一个时区 */
+  const signOf = (user: string) => {
+    const person = library.person(user)
+    return person && { name: person.name, face: avatar(person).value }
+  }
   const known = <T extends { guest?: boolean }>(found: T): T => {
     if (found.guest) throw new ApiError(401, 'AUTH_REQUIRED', '登录后才能评论')
     return found
@@ -326,7 +332,7 @@ export function privateApi(config: Config, store: Store, library: Library) {
     const { agent, wait, hash } = c.req.query()
     const { doc } = known(await open(c, agent === '1' ? 'owner' : 'reader'))
     const user = c.get('viewer').owner
-    if (agent !== '1') return c.json({ version: doc.updated_at, by_me: (doc.updated_by || doc.owner) === user, agent: library.review.agent(doc), comments: library.review.view(doc, user, nameOf) })
+    if (agent !== '1') return c.json({ version: doc.updated_at, by_me: (doc.updated_by || doc.owner) === user, agent: library.review.agent(doc), comments: library.review.view(doc, user, signOf).map((x) => ({ ...x, notes: x.notes.map((n) => ({ ...n, when: formatWhen(n.at, config.timeZone) })) })) })
     const { finished, tasks } = library.review.tasks(doc, wait === '1', nameOf)
     const stale = hash && hash !== createHash('sha256').update(doc.html).digest('hex')
     return c.json({ id: doc.id, title: doc.title, web_url: `${config.baseUrl}/d/${doc.id}/`, ...(stale ? { stale: true } : {}), finished, drafts: library.review.counts(doc.id)?.draft ?? 0, comments: tasks.map((t) => ({ ...t, notes: t.notes.map((n) => ({ ...n, at: iso(n.at) })) })) })

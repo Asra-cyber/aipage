@@ -4,9 +4,9 @@ import { articleHeader, IMPORT_MAP, tocNav } from '../export.ts'
 import type { Rendered } from '../format/render.ts'
 import { html, type Raw, raw } from '../lib/html.ts'
 import type { Inspection, People } from '../library.ts'
-import { allows, type Role, type Share, SHARE_LABELS } from '../sharing.ts'
+import { allows, type Role, type Share } from '../sharing.ts'
 import { modeLabel, spineOf } from './home.ts'
-import { docMenu, icon, layout, loginLink, mark, modeSwitch, paletteMenu, PRODUCT, styleMenu, type Theme, themeButton, viewSwitch } from './layout.ts'
+import { docMenu, icon, layout, loginLink, mark, PRODUCT, type Theme, viewSwitch } from './layout.ts'
 import { shareDialog } from './panels.ts'
 import { avatars, byline } from './people.ts'
 
@@ -27,8 +27,10 @@ export interface DetailOptions {
   /** 自由排版的网页在独立的框架里显示，没有正文 */
   article?: Rendered & { inspection: Inspection }
   theme: Theme
-  railClosed: boolean
   tocClosed: boolean
+  /** 评论卡片收起来了；live 是还没关闭的评论有几条，决定要不要给卡片留位置 */
+  reviewClosed: boolean
+  live: number
   timeZone: string
 }
 
@@ -41,7 +43,7 @@ export function detailPage(opts: DetailOptions): string {
     title: doc.title,
     theme: opts.theme,
     palette: article ? doc.style : '',
-    bodyClass: `reader${viewer.guest ? ' reader-guest' : opts.railClosed ? ' rail-closed' : ''}${article ? '' : ' reader-free'}`,
+    bodyClass: ['reader', viewer.guest && 'reader-guest', !article && 'reader-free', opts.live > 0 && 'has-comments', opts.reviewClosed && 'review-closed'].filter(Boolean).join(' '),
     head: html`${article?.features.includes('math') && raw('<link rel="stylesheet" href="/static/katex/katex.min.css">')}
 ${article?.features.includes('mermaid') && raw('<script src="/static/mermaid.min.js" defer></script>')}
 ${article && raw('<script src="/static/article.js" defer></script><link rel="stylesheet" href="/static/editor.css">')}
@@ -61,20 +63,14 @@ ${!viewer.guest && html`<aside class="rail" id="rail">
 <button type="button" class="rail-scrim" data-rail-toggle aria-label="关闭文档列表" tabindex="-1"></button>`}
 <div class="reader-main">
   <header class="reader-bar">
-    ${viewer.guest ? html`<a class="brand" href="/">${mark}${PRODUCT}</a>` : html`<button type="button" class="icon-button" data-rail-toggle aria-controls="rail" aria-label="显示或隐藏文档列表" title="显示或隐藏文档列表">${icon('menu')}</button>`}
+    ${viewer.guest ? html`<a class="brand" href="/">${mark}${PRODUCT}</a>` : html`<a class="icon-button bar-home" href="/" aria-label="全部文档" title="全部文档">${mark}</a><button type="button" class="icon-button" data-rail-toggle aria-controls="rail" aria-label="文档列表" title="文档列表">${icon('menu')}</button>`}
     <p class="reader-title" id="reader-title">${doc.title}</p>
     ${!article && html`<span id="bar-people">${avatars(people)}</span>`}
     <span class="save-state" id="save-state" role="status"></span>
     <div class="reader-actions" id="reader-actions" data-id="${doc.id}" data-mode="${doc.mode}" data-role="${role}">
       ${editor && viewSwitch}
-      ${owner && modeSwitch(doc.mode)}
-      ${opts.comments && html`<button type="button" class="bar-button" id="review-toggle" aria-controls="review" aria-expanded="false" title="评论">${icon('comment')}<span>评论</span><b class="count" id="review-count" hidden></b></button>`}
-      ${editor && (article ? paletteMenu(doc.style) : styleMenu(doc.style))}
-      ${themeButton}
-      ${owner && html`<button type="button" class="bar-button" data-share-open data-shared="${opts.share}" title="分享：${opts.local ? '只有这台电脑能打开' : SHARE_LABELS[opts.share]}">${icon('share')}<span>分享</span></button>`}
-      ${owner && article && html`<button type="button" class="button button-primary" id="publish-open">${doc.cloud_url ? '打开' : '转成'}飞书<i>文档</i></button>`}
       ${viewer.guest && html`<a class="bar-button" href="/login?next=${encodeURIComponent(`/d/${doc.id}/`)}">登录</a>`}
-      ${docMenu({ id: doc.id, owner, local: opts.local, free: !article })}
+      ${docMenu({ doc, editor, owner, comments: opts.comments, share: opts.share, local: opts.local })}
     </div>
   </header>
   ${article
@@ -85,11 +81,13 @@ ${!viewer.guest && html`<aside class="rail" id="rail">
       ${at >= 0 && html`<nav class="pager" aria-label="切换文档">${pagerLink(docs[at - 1], '上一篇', 'prev')}${pagerLink(docs[at + 1], '下一篇', 'next')}</nav>`}
     </main>
     ${tocNav(article.inspection.toc, opts.tocClosed)}
-  </div>${opts.comments && reviewPanel(doc, owner)}`
-    : html`<div class="free-stage"><iframe class="free-frame" src="/d/${doc.id}/raw${opts.comments && raw('?review')}" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>${opts.comments && reviewPanel(doc, owner)}</div>`}
+    ${opts.comments && reviewColumn}
+  </div>`
+    : html`<div class="free-stage"><iframe class="free-frame" src="/d/${doc.id}/raw${opts.comments && raw('?review')}" title="${doc.title}（${modeLabel(doc)}）" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"></iframe>${opts.comments && reviewColumn}</div>`}
 </div>
 <p class="toast" id="toast" role="status"></p>
-${opts.comments && html`<button type="button" class="refresh" id="refresh" hidden>内容已更新，点这里刷新</button>
+${opts.comments && html`<button type="button" class="review-pill" id="review-open" aria-controls="review" title="展开评论" hidden>${icon('comment')}<b id="review-count"></b></button>
+<button type="button" class="refresh" id="refresh" hidden>内容已更新，点这里刷新</button>
 <form class="composer" id="composer" hidden>
   <textarea rows="3" placeholder="${owner ? '想怎么改，或者问一个问题' : '写下你的意见'}" aria-label="评论"></textarea>
   <div><small></small><button type="button" class="text-button" data-cancel>取消</button><button class="button button-primary">添加</button></div>
@@ -101,12 +99,11 @@ ${owner && article && publishDialog(opts)}`,
   })
 }
 
-/** 评论栏的内容由 review.js 填入 */
-const reviewPanel = (doc: Doc, owner: boolean) => html`
-<aside class="review" id="review" aria-label="评论" data-cloud="${owner && doc.cloud_url ? '1' : ''}">
-  <header><h2>评论</h2><button type="button" class="text-button" id="review-page">对全文提意见</button><button type="button" class="icon-button" id="review-close" aria-label="收起评论" title="收起评论">×</button></header>
-  <p class="review-notice" id="review-notice" hidden></p>
-  <div class="review-list" id="review-list"></div>
+/** 正文右边的一栏评论卡片，由 review.js 填入。写评论的框打开时也放进这一栏 */
+const reviewColumn = html`
+<aside class="review" id="review" aria-label="评论">
+  <header><b id="review-title">评论</b><button type="button" class="icon-button" id="review-close" aria-label="收起评论" title="收起评论">${icon('fold')}</button></header>
+  <div class="review-cards" id="review-cards"><ul id="review-list"></ul></div>
   <footer id="review-foot"></footer>
 </aside>`
 

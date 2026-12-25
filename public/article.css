@@ -171,15 +171,15 @@ body {
 .link-card span { color: var(--ink-2); }
 
 /* ── 目录 ── */
-/* 三列：左边留白、正文、右边留白。目录放在右边的留白里，展开和收起都不会推动正文。
-   --toc-room 为 1 表示右边放得下展开的目录，article.js 也以它为准 */
-.with-toc { --toc-room: 0; display: grid; grid-template-columns: minmax(40px, 1fr) minmax(0, 920px) minmax(62px, 1fr); }
-.with-toc > :first-child { grid-column: 2; }
-.with-toc.with-toc:not(:has(> .toc)) { grid-template-columns: minmax(40px, 1fr) minmax(0, 920px) minmax(40px, 1fr); }
-.toc { grid-column: 3; justify-self: end; width: min(320px, 100% - 44px); margin-right: 20px; position: sticky; top: 40px; z-index: 3; align-self: flex-start; font-size: 14px; line-height: 21px; }
+/* 三列：目录、正文、右边留白（在线阅读时放评论）。收起目录后，空出来的宽度给正文。
+   --toc-room 为 1 表示左边放得下展开的目录，article.js 也以它为准 */
+.with-toc { --toc-room: 0; --left: 62px; --right: 40px; display: grid; grid-template-columns: minmax(var(--left), 1fr) minmax(0, 920px) minmax(var(--right), 1fr); }
+.with-toc:not(:has(> .toc)) { --left: 40px; }
+.with-toc > :first-child { grid-column: 2; grid-row: 1; }
+.toc { grid-column: 1; grid-row: 1; justify-self: start; width: min(280px, 100% - 64px); margin-left: 16px; position: sticky; top: 40px; z-index: 3; align-self: flex-start; font-size: 14px; line-height: 21px; }
 .toc p { display: flex; align-items: center; justify-content: space-between; margin: 0 0 4px; padding: 0 4px 0 22px; font-weight: 600; }
 .toc-toggle { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--ink-3); cursor: pointer; }
-.toc-toggle:hover { background: var(--fill); color: var(--ink); }
+.toc-toggle:hover { background: var(--fill); color: var(--ink); } .is-mini .toc-toggle svg { scale: -1 1; }
 /* 不显示滚动条，下边缘渐隐表示还有内容 */
 .toc-list { max-height: calc(100dvh - 150px); padding-bottom: 28px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
 .toc-list::-webkit-scrollbar { display: none; }
@@ -198,13 +198,13 @@ body {
 
 /* 收起后是一列细线，长短表示层级 */
 .toc.is-mini { width: 30px; height: 0; }
-.is-mini .toc-panel { position: absolute; top: 0; right: 0; }
+.is-mini .toc-panel { position: absolute; top: 0; left: 0; }
 .is-mini:not(.is-peek) :is(p, .toc-fold) { display: none; }
 .is-mini:not(.is-peek) .toc-list { padding: 6px 4px; mask-image: none; }
-.is-mini:not(.is-peek) a { width: 18px; height: 2px; margin: 0 0 11px auto; padding: 0; border-radius: 1px; background: var(--edge-7); font-size: 0; }
+.is-mini:not(.is-peek) a { width: 18px; height: 2px; margin: 0 0 11px; padding: 0; border-radius: 1px; background: var(--edge-7); font-size: 0; }
 .is-mini:not(.is-peek) .toc-2 > a { width: 12px; } .is-mini:not(.is-peek) .toc-3 > a { width: 7px; }
 .is-mini:not(.is-peek) a[aria-current] { background: var(--accent); }
-.is-mini.is-peek .toc-panel { width: 286px; margin: -12px -8px 0 0; padding: 12px 10px 0; border-radius: 8px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 16px 44px -8px rgb(0 0 0 / 0.24); }
+.is-mini.is-peek .toc-panel { width: 286px; margin: -12px 0 0 -8px; padding: 12px 10px 0; border-radius: 8px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 16px 44px -8px rgb(0 0 0 / 0.24); }
 
 /* ── 收起一节 ── */
 .hd { position: relative; }
@@ -225,7 +225,7 @@ body {
 
 /* ── 离线网页 ── */
 .standalone { padding: 56px 0 96px; }
-@media (min-width: 1080px) { .standalone { --toc-room: 1; grid-template-columns: minmax(10%, 1fr) minmax(0, 920px) minmax(244px, 1fr); } }
+@media (min-width: 1080px) { .standalone { --toc-room: 1; } .standalone:has(> .toc:not(.is-mini)) { --left: 284px; } }
 
 @media (max-width: 860px) { .with-toc { display: block; } .toc { display: none; } .standalone { padding-inline: 24px; } }
 @media (max-width: 640px) {

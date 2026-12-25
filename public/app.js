@@ -344,14 +344,12 @@ function setupReader() {
 
   // 没有登录的访客没有文档列表
   if (!$('#rail')) return
-  const narrow = matchMedia('(max-width: 860px)')
   const filter = $('#rail-filter')
   const items = $$('#rail-list li')
-  $('[aria-current]', $('#rail'))?.scrollIntoView({ block: 'nearest' })
 
+  // 文档列表从左边滑出，盖在正文上面，左边的位置留给目录
   const toggleRail = () => {
-    if (narrow.matches) return document.body.classList.toggle('rail-open')
-    setCookie('rail', document.body.classList.toggle('rail-closed') ? 'closed' : 'open')
+    if (document.body.classList.toggle('rail-open')) $('[aria-current]', $('#rail'))?.scrollIntoView({ block: 'nearest' })
   }
   for (const b of $$('[data-rail-toggle]')) b.addEventListener('click', toggleRail)
 
@@ -372,8 +370,7 @@ function setupReader() {
     if (e.key === 'Escape') document.body.classList.remove('rail-open')
     if (e.key === '/') {
       e.preventDefault()
-      const hidden = narrow.matches ? !document.body.classList.contains('rail-open') : document.body.classList.contains('rail-closed')
-      if (hidden) toggleRail()
+      if (!document.body.classList.contains('rail-open')) toggleRail()
       filter.focus()
     }
   })
@@ -444,27 +441,27 @@ addEventListener('click', (e) => {
 
 // ───────────────────────── 切换写作方式 ─────────────────────────
 function setupSwitch() {
-  const box = $('#mode-switch')
+  const button = $('#mode-switch')
   const dialog = $('#switch')
-  const current = $('input:checked', box)
-  const other = $$('input', box).find((input) => input !== current)
-  const label = (input) => input.getAttribute('aria-label')
+  const { mode } = button.dataset
+  const [now, before] = mode === 'free' ? ['自由排版', '飞书文档'] : ['飞书文档', '自由排版']
 
   async function change(use) {
-    box.classList.add('is-busy')
+    button.disabled = true
+    toast(`正在换成${now}`, 20_000)
     try {
       await settle()
-      const { lost } = await api('POST', `/documents/${$('#reader-actions').dataset.id}/mode`, { mode: other.value, use })
-      sessionStorage.setItem('switched', `已换成${label(other)}${lost.length ? `，没能带过去：${lost.join('、')}` : ''}。随时可以切回${label(current)}`)
+      const { lost } = await api('POST', `/documents/${$('#reader-actions').dataset.id}/mode`, { mode, use })
+      sessionStorage.setItem('switched', `已换成${now}${lost.length ? `，没能带过去：${lost.join('、')}` : ''}。随时可以换回${before}`)
       reloadPage()
     } catch (err) {
-      box.classList.remove('is-busy')
-      current.checked = true
+      button.disabled = false
+      toast('')
       if (err.code === 'EDITED') dialog.showModal()
       else toast([err.message, err.hint].filter(Boolean).join('。'))
     }
   }
-  other.addEventListener('change', () => change())
+  button.addEventListener('click', () => change())
   dialog.addEventListener('click', (e) => {
     const use = e.target.closest('[data-use]')?.dataset.use
     if (use || e.target === dialog || e.target.closest('[data-close]')) dialog.close()
@@ -515,7 +512,7 @@ function setupPublish() {
       box.replaceChildren()
       box.dataset.outdated = ''
       updateButton.hidden = true
-      $('#publish-open').innerHTML = '打开飞书<i>文档</i>'
+      $('span', $('#publish-open')).textContent = '打开飞书文档'
       return show('done')
     }
   }
