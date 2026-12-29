@@ -9,6 +9,9 @@ const SINGLE_UPLOAD_BYTES = 20 * 1024 * 1024
 /** svg 没有写在开放平台文档里，来自飞书官方命令行工具 larksuite/cli */
 const SYNTAX: Record<Diagram['syntax'], number> = { plantuml: 1, mermaid: 2, svg: 3 }
 
+/** 引用文档时的类型编号 → 查询文档信息时的类型名称 */
+const DOC_KINDS: Record<number, string> = { 1: 'doc', 3: 'sheet', 8: 'bitable', 11: 'mindnote', 12: 'file', 15: 'slides', 16: 'wiki', 22: 'docx' }
+
 /** 接口返回的块，只声明用得到的字段 */
 export interface RemoteBlock {
   block_id: string
@@ -121,6 +124,17 @@ export class FeishuApi {
   async documentUrl(doc: string): Promise<string | undefined> {
     const data = await this.http.json<{ metas?: { url?: string }[] }>('POST', '/open-apis/drive/v1/metas/batch_query', {}, { request_docs: [{ doc_token: doc, doc_type: 'docx' }], with_url: true })
     return data.metas?.[0]?.url
+  }
+
+  /** 这些飞书文档里找不到或打不开的，返回它们的 token */
+  async missingDocuments(docs: { token: string; obj_type: number }[]): Promise<Set<string>> {
+    const missing = new Set<string>()
+    for (let i = 0; i < docs.length; i += 200) {
+      const request_docs = docs.slice(i, i + 200).map((d) => ({ doc_token: d.token, doc_type: DOC_KINDS[d.obj_type] }))
+      const data = await this.http.json<{ failed_list?: { token: string }[] }>('POST', '/open-apis/drive/v1/metas/batch_query', {}, { request_docs })
+      for (const f of data.failed_list ?? []) missing.add(f.token)
+    }
+    return missing
   }
 
   /** parent 是图片块或附件块的 ID；上传封面时是文档 ID。超过 20 MB 时分片上传 */

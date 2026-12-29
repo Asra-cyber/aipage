@@ -5,7 +5,7 @@ import { MAX_REQUEST_BLOCKS, MAX_REQUEST_BOARDS, MAX_REQUEST_IMAGES } from '../f
 import type { BaseData, Block, CloudDoc, Diagram, Local, FieldValue, SheetData, TextBody, TextElement, TextStyle } from '../format/types.ts'
 import { TEXT_KEYS, Type } from '../format/types.ts'
 import type { FeishuApi, FieldSpec, RemoteBlock } from './api.ts'
-import { AuthExpiredError } from './http.ts'
+import { AuthExpiredError, FeishuError } from './http.ts'
 import { firstSnapshot, type Snapshot } from './sync.ts'
 
 export interface Media {
@@ -96,6 +96,8 @@ export class Writer {
   readonly fresh = new Set<string>()
   /** 没能写入内容的块，下次更新时重试 */
   readonly failed = new Set<string>()
+  /** 飞书找不到的文档，引用它的地方写成普通链接 */
+  private readonly unknown = new Set<string>()
 
   constructor(input: PublishInput, docId: string) {
     this.input = input
@@ -147,21 +149,46 @@ export class Writer {
   }
 
   private async send(parent: string, roots: string[], childrenOf: (b: Block) => string[], index: number) {
-    const descendants: object[] = []
-    const visit = (id: string) => {
-      const block = this.blocks.get(id)!
-      const children = childrenOf(block)
-      descendants.push({ block_id: id, block_type: block.block_type, children: children.map((c) => this.slot(c)), ...this.wire(block) })
-      if (block.file) descendants.push({ block_id: this.slot(id), block_type: Type.View, view: { view_type: block.file.view_type }, children: [id] })
-      children.forEach(visit)
-    }
-    roots.forEach(visit)
-    const ids = await this.input.api.createDescendants(this.docId, parent, roots.map((id) => this.slot(id)), descendants, index)
+    const ids = await this.citing([...walk(this.blocks, roots)], () => {
+      const descendants: object[] = []
+      const visit = (id: string) => {
+        const block = this.blocks.get(id)!
+        const children = childrenOf(block)
+        descendants.push({ block_id: id, block_type: block.block_type, children: children.map((c) => this.slot(c)), ...this.wire(block) })
+        if (block.file) descendants.push({ block_id: this.slot(id), block_type: Type.View, view: { view_type: block.file.view_type }, children: [id] })
+        children.forEach(visit)
+      }
+      roots.forEach(visit)
+      return this.input.api.createDescendants(this.docId, parent, roots.map((id) => this.slot(id)), descendants, index)
+    })
     for (const [temporary, real] of ids) {
       this.ids.set(temporary, real)
       if (this.blocks.has(temporary)) this.fresh.add(temporary)
     }
     this.input.onProgress('写入正文', 5 + Math.min(45, Math.round((this.ids.size / this.blocks.size) * 45)))
+  }
+
+  /** 有一处引用的飞书文档找不到，飞书就会拒绝整个请求。这时把找不到的改成普通链接，再写一次 */
+  async citing<T>(blocks: Block[], write: () => Promise<T>): Promise<T> {
+    try {
+      return await write()
+    } catch (err) {
+      if (!(err instanceof FeishuError && err.citationMissing)) throw err
+      const cited = new Map<string, { token: string; obj_type: number; title: string; line: number }>()
+      for (const { text, local } of blocks) {
+        for (const { mention_doc: d } of text?.elements ?? []) if (d && !this.unknown.has(d.token) && !cited.has(d.token)) cited.set(d.token, { ...d, line: local.line })
+      }
+      if (!cited.size) throw err
+      const docs = [...cited.values()]
+      const missing = await this.input.api.missingDocuments(docs).catch((e) => rethrowAuth(e) ?? new Set<string>())
+      const bad = docs.filter((d) => missing.has(d.token))
+      // 查不出是哪一个时，这批全部改成链接
+      for (const d of bad.length ? bad : docs) {
+        this.unknown.add(d.token)
+        this.notes.push(`第 ${d.line} 行引用的文档「${d.title}」飞书识别不了，已改成普通链接`)
+      }
+      return this.citing(blocks, write)
+    }
   }
 
   /** 附件不能直接放进文档，外面必须有一层视图块。返回放进父块的那个 ID */
@@ -221,7 +248,8 @@ export class Writer {
       if (e.equation) return e
       if (e.mention_user) return { mention_user: { user_id: e.mention_user.user_id, ...styled(e.mention_user.text_element_style) } as never }
       if (e.mention_doc) {
-        const { token, obj_type, url } = e.mention_doc
+        const { token, obj_type, url, title } = e.mention_doc
+        if (this.unknown.has(token)) return { text_run: { content: title, ...styled({ ...e.mention_doc.text_element_style, link: { url } }) } }
         return { mention_doc: { token, obj_type, url: encodeURIComponent(url), ...styled(e.mention_doc.text_element_style) } as never }
       }
       const { expire_time, is_whole_day } = e.reminder!
