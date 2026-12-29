@@ -67,6 +67,9 @@ const ELEMENT_FIELDS: Record<string, string[]> = {
   reminder: ['create_user_id', 'is_notify', 'is_whole_day', 'expire_time', 'notify_time'],
 }
 
+/** 飞书里找不到的文档，引用它的请求整个被拒绝 */
+export const GONE_DOC = 'GoneGoneGone'
+
 function checkElements(elements: any[]) {
   check(Array.isArray(elements) && elements.length, 1770001, 'elements 不能为空')
   for (const element of elements) {
@@ -76,6 +79,7 @@ function checkElements(elements: any[]) {
     check(JSON.stringify(Object.keys(fields).sort()) === JSON.stringify([...ELEMENT_FIELDS[kind]!].sort()), 1770001, `${kind} 的字段不正确：${Object.keys(fields)}`)
     for (const url of [style.link?.url, body.url]) check(!url || /^https?%3A%2F%2F/.test(url), 1770001, `链接没有编码：${url}`)
     check(!style.link || kind === 'text_run', 1770024, '只有文字可以带链接')
+    check(kind !== 'mention_doc' || !body.token.startsWith(GONE_DOC), 4000515, 'open api resource not found')
   }
 }
 
@@ -465,7 +469,8 @@ export function mockFeishu(options: MockOptions = {}) {
   })
   app.post('/open-apis/drive/v1/metas/batch_query', async (c) => {
     const { request_docs } = await c.req.json<{ request_docs: { doc_token: string }[] }>()
-    return ok({ metas: request_docs.map((d) => ({ doc_token: d.doc_token, url: `https://example.feishu.cn/docx/${d.doc_token}` })) })
+    const [gone, found] = [true, false].map((x) => request_docs.filter((d) => d.doc_token.startsWith(GONE_DOC) === x))
+    return ok({ metas: found!.map((d) => ({ doc_token: d.doc_token, url: `https://example.feishu.cn/docx/${d.doc_token}` })), failed_list: gone!.map((d) => ({ token: d.doc_token, code: 970005 })) })
   })
   app.post('/open-apis/drive/v1/medias/upload_all', async (c) => {
     const f = await c.req.parseBody()

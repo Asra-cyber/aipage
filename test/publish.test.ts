@@ -92,6 +92,24 @@ describe('转成飞书文档', () => {
     assert.equal(link, `${cloud.url}#${blocks[1]!.block_id}`)
   })
 
+  it('引用的飞书文档找不到时只把那一处改成链接，其他引用和正文照常写入', async () => {
+    const good = '<cite type="doc" href="https://a.feishu.cn/docx/GoodGoodGood">能打开的</cite>'
+    const gone = '<cite type="doc" href="https://a.feishu.cn/wiki/GoneGoneGone">找不到的</cite>'
+    const body = `<p>前</p>\n<table><tr><td>见 ${good} 和 <b>${gone}</b></td></tr></table>\n<p>再见 ${gone}</p>`
+    const { blocks, cloud } = await convert(body)
+    const elements = blocks.flatMap((b) => b.text?.elements ?? [])
+    assert.deepEqual(elements.filter((e) => e.mention_doc).map((e) => e.mention_doc.token), ['GoodGoodGood'])
+    const links = elements.filter((e) => e.text_run?.text_element_style?.link).map((e) => e.text_run)
+    assert.deepEqual(links.map((x) => [x.content, decodeURIComponent(x.text_element_style.link.url), x.text_element_style.bold]), [['找不到的', 'https://a.feishu.cn/wiki/GoneGoneGone', true], ['找不到的', 'https://a.feishu.cn/wiki/GoneGoneGone', undefined]])
+    assert.deepEqual(cloud.notes, ['第 2 行引用的文档「找不到的」飞书识别不了，已改成普通链接'])
+
+    // 查不出是哪一个时全部改成链接，仍然能转换成功
+    t.mock.broken.add('metas/batch_query')
+    const blind = await convert(body).finally(() => t.mock.broken.clear())
+    assert.ok(!blind.blocks.some((b) => b.text?.elements.some((e: any) => e.mention_doc)))
+    assert.equal(blind.cloud.notes.length, 2)
+  })
+
   it('画不出来的图保留源码，并说明是哪一处', async () => {
     const { blocks, cloud } = await convert('<p>前</p><whiteboard>语法错误</whiteboard><p>后</p>')
     assert.deepEqual(blocks.map((b) => b.block_type), [2, 14, 2])

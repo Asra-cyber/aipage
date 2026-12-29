@@ -618,11 +618,12 @@ class Sync {
     const text = edits.filter((e) => e.own!.kind === 'text')
     for (const e of text) this.texts.push({ id: e.node.id, draft: e.draft, fields: (e.own as { fields: number[] }).fields, from: this.before.elements(e.node.id) })
     this.relink(new Set(this.texts.map((t) => t.draft.id)))
-    const requests = this.texts.map(({ id, draft, fields, from }) => {
-      const elements = carryComments(this.writer.elements(draft.block.text!, this.writer.headingUrl(this.url)), from)
-      return { block_id: id, ...(fields.length ? { update_text: { elements, style: { ...DEFAULTS, ...draft.block.text!.style }, fields } } : { update_text_elements: { elements } }) }
-    })
-    if (requests.length) await this.api.updateBlocks(this.docId, requests)
+    if (this.texts.length) {
+      await this.writer.citing(this.texts.map((t) => t.draft.block), () => this.api.updateBlocks(this.docId, this.texts.map(({ id, draft, fields, from }) => {
+        const elements = carryComments(this.writer.elements(draft.block.text!, this.writer.headingUrl(this.url)), from)
+        return { block_id: id, ...(fields.length ? { update_text: { elements, style: { ...DEFAULTS, ...draft.block.text!.style }, fields } } : { update_text_elements: { elements } }) }
+      })))
+    }
     done.push(...text)
     for (const e of edits) {
       if (e.own!.kind === 'ratio') {

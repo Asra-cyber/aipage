@@ -13,6 +13,10 @@ export class FeishuError extends Error {
   get scopeMissing() {
     return SCOPE_MISSING.has(this.code)
   }
+  /** 正文里引用的飞书文档找不到。官方文档没有写，来自对真实接口的测试：只要有一处，整个请求都不会写入 */
+  get citationMissing() {
+    return this.code === 4000515
+  }
 }
 
 /** 登录态失效，需要用户重新授权 */

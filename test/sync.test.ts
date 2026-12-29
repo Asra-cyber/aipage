@@ -193,6 +193,20 @@ describe('局部更新飞书文档', () => {
     assert.deepEqual([(await preview(id)).removed, (await preview(id)).comments], [1, 1])
   })
 
+  it('改过的段落里引用了找不到的飞书文档，也能更新，评论还在', async () => {
+    const { id, cloud } = await create('<p>第一段文字</p><p>第二段文字</p>')
+    const c = t.mock.comment(cloud, blockOf(cloud, '第一段').block_id, '第一段')
+    const cite = '<cite type="doc" href="https://a.feishu.cn/wiki/GoneGoneGone">某篇</cite>'
+    await change(id, `<p>第一段文字，见${cite}</p><p>第二段文字</p>`)
+    assert.deepEqual((await update(id)).notes, ['第 1 行引用的文档「某篇」飞书识别不了，已改成普通链接'])
+    assert.deepEqual([texts(cloud), t.mock.comments(cloud)], [['第一段文字，见某篇', '第二段文字'], { [c]: '第一段' }])
+    // 改别的段落时不会再动它，也不会误报飞书里有人改过
+    await change(id, `<p>第一段文字，见${cite}</p><p>第二段改了</p>`)
+    assert.deepEqual(await preview(id), { edited: 1, added: 0, removed: 0, comments: 0, kept: [], conflicts: [] })
+    assert.equal((await update(id)).notes, undefined)
+    assert.deepEqual(texts(cloud), ['第一段文字，见某篇', '第二段改了'])
+  })
+
   it('一次新增很多画板时分批写入', async () => {
     const { id, cloud } = await create('<p>开头</p><p>结尾</p>')
     await change(id, `<p>开头</p>${'<whiteboard>graph LR</whiteboard>'.repeat(7)}<p>结尾</p>`)
