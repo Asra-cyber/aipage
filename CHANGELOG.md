@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.1](https://github.com/Asra-cyber/aipage/compare/v1.5.0...v1.5.1) (2026-12-29)
+
+
+### 修复
+
+* 引用的飞书文档识别不了时改成普通链接，不再整篇转换失败 ([f48b1a8](https://github.com/Asra-cyber/aipage/commit/f48b1a800fe1222c83b96e69127fd0e964d4f327))
+* 引用的飞书文档识别不了时改成普通链接，不再整篇转换失败 ([928047f](https://github.com/Asra-cyber/aipage/commit/928047ff2eb2b52857763e1c1998865ebf3b8cf9))
+
 ## [1.5.0](https://github.com/Asra-cyber/aipage/compare/v1.4.0...v1.5.0) (2026-12-25)
 
 
